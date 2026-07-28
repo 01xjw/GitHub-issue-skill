@@ -1,317 +1,253 @@
-# Radeon Issue Fix
+# Radeon Issue Agent
 
-面向 **Radeon RX 7900 XT/XTX（gfx1100）** 的轻量级 GitHub Issue 自动修复工具。
+面向 **Radeon RX 7900 XT/XTX（gfx1100）** 的轻量、独立
+Issue-to-Draft-PR 工作流。
 
-用户只需指定一个仓库，工具会抓取最近 7 天新建的 Issue，过滤掉无法在本机 RX 7900
-复现的问题，然后依次完成：
+它从终端接收一个 `owner/repo`，默认扫描最近 7 天新建的 open Issue，执行
+RX 7900 硬件门禁、代码定位、复现、修复方案、结构化修改、独立验证，并在证据
+完整且用户明确允许时，把新分支推到个人 fork 后创建 Draft PR。
 
-```text
-扫描 → RX7900 硬件筛选 → 定位 → 强制复现 → 修复方案
-     → 代码修改与测试 → 独立验证 → Draft PR
-```
+本仓库包含完整实现，不依赖另一套服务或流水线。
 
-本项目是 [`github-agent-project`](../github-agent-project) 的轻量、用户侧实现，但
-**运行时完全独立**，不要求安装或启动完整项目。
+## 特性
 
-## 设计目标
+- 单仓库、精确 UTC 7 天 `created_at` 窗口，不回退到内置白名单。
+- 启动时严格要求本机 AMD 架构为 `gfx1100`。
+- Screen 与 Locate 双重硬件门禁：`exact`、`generic`、`multi_arch`、
+  `rejected`。
+- 修改与验证使用两套强制隔离的 endpoint、model、family、API key。
+- API key 只存于权限 `0600` 的本地 secrets 文件，不写日志、YAML 或运行产物。
+- 精确 `old_string → new_string` 结构化编辑，路径越界和歧义匹配直接失败。
+- 基线与修复后命令、测试、stdout/stderr、环境和判定证据全部落盘。
+- 原子 `progress.json` / `state.json` / phase result，支持 resume 和
+  `--from-phase`。
+- 发布只走 `gh` 凭据存储、个人 fork、新分支、普通 push、Draft PR；不使用
+  token URL 或 force push。
 
-- 单个命令驱动完整 Issue-to-PR 流程；
-- 只处理能够在 Linux RX 7900 / gfx1100 环境验证的问题；
-- 任何难度等级都必须先复现，未复现不得进入修复方案；
-- 修改代码与独立验证使用不同 endpoint、模型家族和 API key；
-- 每个阶段都产生结构化 JSON、完整日志和可恢复进度；
-- GitHub Token 不写入 remote URL、项目配置或运行日志；
-- PR 默认使用个人 fork，并且只创建 Draft PR。
+## 适用边界
 
-## 支持范围
+这是一个有意收窄的工具：
 
-当前版本只支持：
+- 只支持 Linux 单机上的 RX 7900 / `gfx1100`。
+- Issue 若只针对其他 AMD gfx、NVIDIA、非 Linux、多节点、多 GPU，或显存需求
+  超过本机，门禁会拒绝。
+- 默认 dry-run；只有 `--execute` 才运行第三方仓库中的复现/测试命令。
+- 只有完整证据得到 `fix_confirmed=true`，`--publish` 才能创建 Draft PR。
 
-- Linux；
-- Radeon RX 7900 XT / RX 7900 XTX；
-- `gfx1100`；
-- 单机、单 GPU；
-- OpenAI-compatible LLM API；
-- GitHub CLI 管理的认证账户。
+## 系统要求
 
-以下问题会在 Screen 或 Locate 阶段被拒绝：
+必需：
 
-- 仅针对 MI300/MI350、gfx942/gfx950、gfx1201 等其他 AMD 架构；
-- NVIDIA/CUDA-only；
-- Windows/macOS-only；
-- 多节点或多 GPU 才能复现；
-- 模型或显存需求超过本机容量。
+- Python 3.11+
+- `git`
+- [GitHub CLI (`gh`)](https://cli.github.com/)
+- ROCm 可见的 RX 7900（KFD/`rocminfo` 能检测为 `gfx1100`）
+- 两个 OpenAI-compatible Chat Completions API
 
-Issue 没有明确写卡型时，只要没有发现不兼容证据，可以作为 `generic` 候选在 RX 7900
-上尝试复现。
+可选：
+
+- Docker（隔离执行第三方复现与测试）
+- `rocminfo`、`rocm-smi`（KFD sysfs 不可用时辅助检测）
+
+运行时主体只使用 Python 标准库。
 
 ## 安装
-
-### 环境要求
-
-- Python 3.11+；
-- `git`；
-- [GitHub CLI](https://cli.github.com/)；
-- Radeon RX 7900 XT/XTX 与可用 ROCm 驱动；
-- 两套独立的 OpenAI-compatible API；
-- 可选：Docker，用于隔离执行第三方仓库代码。
-
-### 从 GitHub 安装
 
 ```bash
 git clone https://github.com/01xjw/GitHub-issue-skill.git
 cd GitHub-issue-skill
 ./install.sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-开发时使用软链接安装：
+默认只安装面向用户的 `radeon-issue-fix` Skill 和 CLI。原先拆分的六个阶段 Skill
+作为 legacy/高级入口保留，需要时显式安装：
+
+```bash
+./install.sh --legacy
+```
+
+开发时可使用软链接安装：
 
 ```bash
 ./install.sh --link
 ```
 
-安装完成后应能运行：
+默认安装 CLI 与主入口 `radeon-issue-fix`。如需六个分阶段 Skill：
 
 ```bash
-radeon-issue --help
+./install.sh --legacy
 ```
 
-在仓库内也可以直接使用：
+安装内容：
+
+- `~/.local/bin/radeon-issue`
+- `~/.local/share/radeon-issue/`
+- `~/.claude/skills/<name>/`
+- `~/.cursor/skills/<name>/`
+- `~/.cursor/rules/<name>.mdc`
+
+## 快速开始
+
+### 1. 配置两套 API
 
 ```bash
-python3 bin/radeon-issue --help
+radeon-issue configure implement-api
+radeon-issue configure validate-api
 ```
 
-## 第一次配置
-
-### 1. 配置修改代码 API
+命令交互式读取 endpoint、model、family，并通过 `getpass` 无回显读取 API
+key。脚本或 CI 可将 key 单独送入 stdin：
 
 ```bash
-radeon-issue configure implement-api \
-  --endpoint https://implement.example.com/v1 \
-  --model coder-model \
-  --family coder
+printf '%s\n' "$IMPLEMENT_KEY" | \
+  radeon-issue configure implement-api \
+    --endpoint https://implement.example/v1 \
+    --model coder-model \
+    --family coder-family \
+    --api-key-stdin
 ```
 
-命令会在终端中无回显读取 API key。
+Validate 必须使用不同的 endpoint、model、family 和真实 key 值；任一相同都会
+拒绝保存或启动。
 
-这套 API 只用于：
+### 2. 配置 GitHub
 
-- 生成强制复现测试；
-- 根因和方案分析；
-- 生成结构化代码修改。
-
-### 2. 配置独立验证 API
-
-```bash
-radeon-issue configure validate-api \
-  --endpoint https://validate.example.com/v1 \
-  --model reviewer-model \
-  --family reviewer
-```
-
-系统会强制验证以下项目均不相同：
-
-- endpoint；
-- model；
-- model family；
-- API key 实值。
-
-验证 Agent 使用全新上下文，只读取 patch、测试结果、baseline/fixed 证据和硬件指纹，
-不会读取修改 Agent 的对话或自我评价。
-
-### 3. 登录 GitHub
-
-浏览器登录：
+推荐浏览器/device flow：
 
 ```bash
 radeon-issue configure github
 ```
 
-也可以通过标准输入提供 fine-grained token：
+也支持只经 stdin 传入 token：
 
 ```bash
-printf '%s\n' "$MY_GITHUB_TOKEN" |
-  radeon-issue configure github --token-stdin
+printf '%s\n' "$GITHUB_TOKEN" | radeon-issue configure github --token-stdin
 ```
 
-不要把 Token 写成：
+token 交给 `gh` 的 credential store，本工具不会复制到自身配置。
 
-```text
-https://ghp_xxx@github.com/owner/repo.git
-```
-
-工具只使用 `gh` credential store 和不含凭据的 HTTPS remote。
-
-### 4. 环境检查
+### 3. 自检
 
 ```bash
 radeon-issue doctor
 ```
 
-检查内容包括：
+自检会验证双 API 隔离、secrets 权限、`git`/`gh`、`gh api user` 和本机
+`gfx1100`。输出不会显示 key 或 key hash。
 
-- 两套 API 是否完整隔离；
-- secrets 文件权限是否为 `0600`；
-- `git` / `gh` 是否可用；
-- GitHub 当前登录账户；
-- 本机是否精确检测为 `gfx1100`；
-- RX 7900 显存信息。
+### 4. 运行
 
-只有全部通过才能开始工作流。
-
-## 使用方法
-
-### 完整运行
+安全的 dry-run：
 
 ```bash
-radeon-issue run vllm-project/vllm --execute
+radeon-issue run vllm-project/vllm
 ```
 
-默认行为：
+Dry-run 会完成筛选、定位和复现计划，但不会伪造 baseline；因此 Plan 门禁会停在
+`not_run`，直到用户以 `--execute` 从 Reproduce 重跑。这个规则对 easy /
+medium / hard 一致。
 
-- 只抓取该仓库最近 7 天新建的 open Issue；
-- 只显示通过 RX7900 硬件门禁的候选；
-- 让用户选择一个 Issue；
-- 在进入 Plan 前强制完成 baseline reproduction；
-- 应用结构化 patch 并运行测试；
-- 使用第二套 API 独立验证；
-- 不自动发布 PR。
-
-### 指定 Issue
+指定窗口和 Issue：
 
 ```bash
-radeon-issue run vllm-project/vllm \
-  --issue 12345 \
-  --execute
+radeon-issue run owner/repo --days 7 --issue 1234
 ```
 
-如果该 Issue 未通过 RX7900 门禁，命令会直接说明拒绝原因。
-
-### 执行并创建 Draft PR
+本机真实执行：
 
 ```bash
-radeon-issue run vllm-project/vllm \
-  --issue 12345 \
-  --execute \
-  --publish
+radeon-issue run owner/repo --execute --backend local
 ```
 
-只有同时满足以下条件才允许发布：
-
-- baseline 已复现；
-- fixed run 不再复现；
-- 实现侧测试通过；
-- 本机确认为 gfx1100；
-- 独立验证的确定性门禁为 `fix_confirmed=true`。
-
-发布流程：
-
-1. 使用当前 `gh` 登录账户；
-2. 创建或复用该账户下的个人 fork；
-3. 新建时间戳分支；
-4. 使用 DCO `Signed-off-by` commit；
-5. push 到 `fork` remote；
-6. 对上游仓库创建 Draft PR。
-
-工具不会 force-push，也不会复用已有 PR 分支。
-
-### Dry run
-
-不加 `--execute`：
-
-```bash
-radeon-issue run owner/repo
-```
-
-会完成扫描、硬件筛选、代码定位并生成 reproduction artifact，但不会执行第三方代码。
-
-由于本项目规定“所有难度都必须先复现”，dry run 会在 Plan 前阻塞。确认命令后继续：
-
-```bash
-radeon-issue resume <run-dir> \
-  --execute \
-  --from-phase reproduce
-```
-
-### 从中断点继续
-
-```bash
-radeon-issue resume ./radeon_issue_owner__repo_20260728_120000
-```
-
-失败后默认从失败阶段继续。
-
-指定阶段重新开始：
-
-```bash
-radeon-issue resume <run-dir> \
-  --from-phase reproduce \
-  --execute
-```
-
-只运行到某个阶段：
+Docker 隔离执行：
 
 ```bash
 radeon-issue run owner/repo \
-  --execute \
-  --stop-after validate
+  --execute --backend docker --docker-image rocm/dev-ubuntu-24.04
 ```
 
-## 强制复现门禁
+允许最终 Draft PR：
 
-难度不会改变复现要求：
+```bash
+radeon-issue run owner/repo --execute --publish
+```
 
-- `easy`：必须复现；
-- `medium`：必须复现；
-- `hard`：必须复现；
-- Bug：复现原始失败；
-- Feature Gap / Feature New：构造 expected-behavior test，并证明 baseline 当前失败。
+`--publish` 不会绕过证据门禁。
 
-以下状态都不能进入 Plan：
+## 所有难度都必须先复现
 
-- `not_run`；
-- `no_command`；
-- `not_reproduced`；
-- 环境或硬件不匹配。
+`easy`、`medium`、`hard` 使用同一条硬规则：**没有确认的 baseline reproduction，
+就不能进入 Plan。**
 
-若 Issue 没有提供安全的复现命令，Implement API 会根据 Issue 和 Locate 证据生成最小
-argv 命令。只允许：
+- Bug：必须让原始失败在 RX 7900 baseline 上出现；
+- Feature Gap / Feature New：必须生成 expected-behavior test，并证明当前 baseline
+  因能力缺失而失败；
+- `not_run`、`no_command`、`not_reproduced` 都会阻断方案生成；
+- Issue 没有提供安全命令时，Implement API 会生成受限的 argv 命令；
+- dry-run 会停在 Plan 前，可确认后用以下命令继续：
 
-- `python` / `python3`；
-- `pytest`；
-- `cmake` / `ninja` / `make` / `ctest`；
-- `cargo`。
+```bash
+radeon-issue resume <run-dir> --execute --from-phase reproduce
+```
 
-不接受 shell operator、系统包安装或任意 shell 字符串。
+重试后仍无法复现时，只保留结构化失败证据，不生成 patch 或 PR。
 
-## 九阶段结构
+## 恢复与重跑
+
+从第一个失败/未完成阶段继续：
+
+```bash
+radeon-issue resume ./radeon_issue_owner__repo_20260728_160000
+```
+
+从指定阶段重跑，并保留旧产物与历史：
+
+```bash
+radeon-issue resume <run-dir> --from-phase reproduce
+```
+
+调试或 Skill 分段执行可使用：
+
+```bash
+radeon-issue resume <run-dir> --from-phase validate --stop-after validate
+```
+
+## 架构
 
 ```text
-Phase 0  preflight   双 API / GitHub / gfx1100 / 工具检查
-Phase 1  scan        单仓库最近 7 天 created_at 扫描
-Phase 2  screen      RX7900 硬件门禁与候选选择
-Phase 3  locate      clone 与候选代码定位，再次硬件复核
-Phase 4  reproduce   RX7900 baseline 强制复现
-Phase 5  plan        Implement API 生成根因与方案
-Phase 6  implement   结构化 patch、测试和完整 diff
-Phase 7  validate    独立 Validate API + deterministic evidence gates
-Phase 8  publish     结构化报告与可选 Draft PR
+radeon-issue CLI
+├── secure config + role isolation
+├── GitHub CLI adapter
+├── gfx1100 detector + issue hardware gate
+├── atomic run state
+├── structured patch/test runner
+├── Implement OpenAI-compatible client
+├── independent Validate client
+└── nine-phase pipeline
+    preflight → scan → screen → locate → reproduce
+              → plan → implement → validate → publish/report
 ```
 
-每个阶段都会输出：
+角色边界：
 
-- `STARTING / DONE / FAILED` 状态；
-- 开始/结束时间；
-- 执行耗时；
-- 阶段指标；
-- 完整日志路径；
-- 结构化 `result.json`；
-- 下一阶段。
+- **Implement API**：只负责 Plan 与 Implement。
+- **Validate API**：使用新上下文，只读取 diff、基线、修复后结果、测试和环境
+  证据；只能解释确定性判定，不能修改 `fix_confirmed`。
+- **Screen/Locate/发布文案**：确定性本地逻辑和证据模板，不引入第三套模型。
 
-长任务每 30 秒输出 heartbeat。
+## 配置与秘密
 
-## 运行目录
+```text
+~/.config/radeon-issue/
+├── config.yaml   # endpoint/model/family/env 名，0600
+└── secrets.env   # API key 值，严格 0600
+```
+
+每次运行还会生成 `agents.runtime.yaml`。它只包含 endpoint/key 的环境变量名和
+非秘密模型标识，不包含任何 key 值或派生 hash。
+
+## 运行产物
 
 ```text
 radeon_issue_<owner>__<repo>_<timestamp>/
@@ -320,131 +256,74 @@ radeon_issue_<owner>__<repo>_<timestamp>/
 ├── progress.json
 ├── state.json
 ├── agents.runtime.yaml
+├── checkout/
 ├── phases/
-│   ├── 00-preflight/
-│   ├── 01-scan/
-│   │   ├── issues.jsonl
-│   │   └── scan-manifest.json
-│   ├── 02-screen/
-│   │   ├── candidates.json
-│   │   ├── hardware-gate.json
-│   │   └── report.md
-│   ├── 03-locate/location-plan.v1.json
-│   ├── 04-reproduce/
-│   │   ├── reproduction-report.v1.json
-│   │   ├── baseline.json
-│   │   └── repro.sh
+│   ├── 00-preflight/result.json
+│   ├── 01-scan/{issues.jsonl,scan-manifest.json,result.json}
+│   ├── 02-screen/{candidates.json,hardware-gate.json,report.md,result.json}
+│   ├── 03-locate/{location-plan.v1.json,hardware-gate.json,result.json}
+│   ├── 04-reproduce/{repro.sh,baseline.json,reproduction-report.v1.json}
 │   ├── 05-plan/implementation-plan.v1.json
-│   ├── 06-implement/
-│   │   ├── change-set.v1.json
-│   │   ├── patch.diff
-│   │   └── test-report.json
-│   ├── 07-validate/
-│   │   ├── validation-report.v1.json
-│   │   ├── baseline.json
-│   │   └── fixed.json
-│   └── 08-publish/
-│       ├── solution-report.v1.json
-│       ├── pr-body.md
-│       └── publish.json
-├── logs/
-├── llm-traces/
-│   ├── implement/
-│   └── validate/
+│   ├── 06-implement/{change-set.v1.json,patch.diff,test-report.json}
+│   ├── 07-validate/{baseline.json,fixed.json,validation-report.v1.json}
+│   └── 08-publish/{solution-report.v1.json,pr-body.md,publish.json}
+├── logs/phase_N_<name>.log
+├── llm-traces/{implement,validate}/
 └── report/final-report.md
 ```
 
-API key 和 GitHub token 不会写入该目录。
+所有 phase result、progress 和 state 更新采用临时文件 + 原子替换。
+
+## 硬件门禁
+
+- `exact`：Issue 明确包含 RX 7900 / XT / XTX / `gfx1100`。
+- `generic`：未指定卡型，且没有不兼容 OS、拓扑或显存证据。
+- `multi_arch`：明确包含 `gfx1100` 和其他架构；允许继续，但 Locate 再检查。
+- `rejected`：其他 AMD gfx、NVIDIA-only、非 Linux、多节点、多 GPU、超显存。
+
+门禁结果同时写入 JSON 与中文 Markdown，拒绝原因不会丢失。
 
 ## 安全模型
 
-### Secret 隔离
+1. API key 不接受命令行参数，避免进入 shell history。
+2. 日志和 LLM trace 在写盘前按真实 secret 值脱敏，不记录 hash。
+3. 复现/测试环境主动移除 LLM 和 GitHub token 变量。
+4. Issue 中的 shell operator 不会被执行；测试必须是 argv 数组。
+5. 编辑只能发生在 checkout 内，且 `old_string` 必须唯一匹配。
+6. GitHub 发布需要显式 `--publish` 和 `fix_confirmed=true`。
+7. 不 force push，不覆盖现有分支，不推 upstream。
 
-- API key 存放于 `~/.config/radeon-issue/secrets.env`；
-- 文件权限强制 `0600`；
-- run 配置和 LLM trace 自动脱敏；
-- 第三方仓库命令使用移除 Token/API key 的环境；
-- Git remote 永远不包含 Token。
+## 七个 Skill
 
-### Patch 安全
+| Skill | 范围 |
+|---|---|
+| `radeon-issue-fix` | 全流程单入口 |
+| `gh-screen` | Preflight / Scan / Screen |
+| `gh-locate` | Locate / Reproduce |
+| `gh-fix-plan` | Plan |
+| `gh-implement` | Implement |
+| `gh-validate` | Validate |
+| `gh-publish` | Publish / Report |
 
-- 只接受结构化 `{path, old_string, new_string}`；
-- 路径必须在 checkout 内；
-- 禁止修改 `.git`；
-- `old_string` 必须唯一匹配；
-- 修改前保存 snapshot；
-- 任意中途失败自动恢复已修改文件；
-- 测试命令必须是 argv 数组，不通过 shell 执行。
+所有 Skill 都是同一个 `radeon-issue` 引擎的薄交互层，共享完全相同的运行目录
+和恢复语义。
 
-### 独立验证
+## 已知限制
 
-Validate Agent 不决定最终真值。确定性门禁先计算：
+- GitHub 采集依赖本机 `gh`，目前不实现 GraphQL 批量评论富化。
+- Locate 是轻量关键词/符号/路径排序，不是完整 AST 或跨语言调用图。
+- 自动复现只接受有限的安全命令入口；复杂步骤需要人工整理后重跑。
+- OpenAI-compatible 网关必须支持 `/chat/completions`。
+- Docker 镜像、ROCm 用户态依赖和目标仓库依赖由使用者准备。
+- PR 发布尚不自动解释每个仓库的全部贡献政策；创建的是 Draft，必须人工审查。
 
-```text
-target_gfx1100
-AND baseline_failed
-AND fixed_succeeded
-AND tests_passed
-AND complete_evidence
-```
-
-LLM 只能解释这些证据，不能把 `null/false` 改成 `true`。
-
-## 配置文件
-
-非秘密配置：
-
-```text
-~/.config/radeon-issue/config.yaml
-```
-
-秘密配置：
-
-```text
-~/.config/radeon-issue/secrets.env
-```
-
-虽然扩展名是 YAML，配置内容使用 JSON 兼容子集，因此不需要额外 YAML 依赖。
-
-## 开发与测试
-
-运行全部 standalone 测试：
+## 开发
 
 ```bash
-python3 -m unittest discover \
-  -s tests \
-  -p 'test_radeon_*.py'
-```
-
-结构校验：
-
-```bash
+python3 -m unittest discover -s tests -p 'test_radeon_*.py' -v
 python3 shared/tests/validate_skill.py --all
+bash tests/e2e_dry_run.sh
 ```
 
-测试覆盖：
-
-- 两套 API endpoint/model/family/key 隔离；
-- secret 权限和脱敏；
-- 最近 7 天 `created_at` 边界；
-- RX7900 exact/generic/multi_arch/rejected；
-- 其他 AMD/NVIDIA/非 Linux/多 GPU/超显存拒绝；
-- state merge、resume 和 rewind；
-- mocked GitHub + mocked LLM 的完整九阶段流程；
-- easy/medium/hard 全部强制 reproduction。
-
-真实 GitHub 发布与真实 RX 7900 执行只做人工 acceptance，不在默认测试中产生网络副作用。
-
-## 当前限制
-
-- 只支持 OpenAI-compatible LLM endpoint；
-- 只支持 Linux 单卡 gfx1100；
-- Locate 使用轻量级静态文本/符号召回，不是完整 AST 调用图；
-- 复现结果以命令退出状态为核心证据，复杂精度/性能问题仍需仓库特定测试；
-- 不会自动处理需要私有数据、私有模型或多节点拓扑的问题；
-- Draft PR 创建后仍必须由用户人工 Review。
-
-## License
-
-当前仓库尚未添加正式 License。公开分发前应由维护者选择并加入合适的许可证。
-
+测试使用 mock GitHub/LLM 和本地临时 Git 仓库，不访问公共 GitHub，也不会创建
+真实 PR。

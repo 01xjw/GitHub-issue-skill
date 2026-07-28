@@ -5,7 +5,8 @@
 ## Objective
 
 Use only the Implement API to turn Issue, Locate, and Reproduce evidence into a
-bounded root-cause plan. This phase must not edit code.
+bounded root-cause plan. This phase must not edit code and will not start
+without an executed `reproduced` baseline.
 
 ## Execution
 

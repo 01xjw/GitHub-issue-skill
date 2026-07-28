@@ -75,11 +75,13 @@ appends a rewind event to history.
 4. API secrets are loaded in-process and removed from repro/test environments.
 5. Structured edits require one exact `old_string` match and cannot escape the
    checkout.
-6. Validate decides from deterministic evidence first. The independent model
+6. Plan requires an executed `reproduced` baseline for every difficulty; dry-run
+   stops at that gate rather than fabricating evidence.
+7. Validate decides from deterministic evidence first. The independent model
    explains but cannot override `fix_confirmed`.
-7. Full command output belongs under `{{LOGS_DIR}}` or a phase-owned log
+8. Full command output belongs under `{{LOGS_DIR}}` or a phase-owned log
    directory; never truncate it to a console tail.
-8. Failure writes atomic phase state before returning non-zero.
+9. Failure writes atomic phase state before returning non-zero.
 
 ## Bundled scripts
 

@@ -55,6 +55,23 @@ class GitHubAndLLMTests(unittest.TestCase):
         self.assertEqual("created_at", manifest["window_kind"])
         self.assertEqual(1, manifest["issues"])
 
+    def test_clone_uses_authenticated_gh_without_token_url(self) -> None:
+        captured = {}
+
+        def runner(argv, **_kwargs):
+            captured["argv"] = argv
+            return CommandResult(0, "", "")
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        destination = Path(temp.name) / "checkout"
+        GitHubCLI(runner=runner).clone("owner/repo", destination)
+        self.assertEqual(
+            ["gh", "repo", "clone", "owner/repo", str(destination), "--"],
+            captured["argv"][:-1],
+        )
+        self.assertNotIn("token", " ".join(captured["argv"]).casefold())
+
     def test_llm_trace_has_no_api_key(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

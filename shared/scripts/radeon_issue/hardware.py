@@ -29,6 +29,11 @@ NVIDIA_RE = re.compile(
     r"sm[_ -]?\d{2,3}|cuda[- ]only)\b",
     re.IGNORECASE,
 )
+NVIDIA_EXCLUSIVE_RE = re.compile(
+    r"\b(?:nvidia[- ]only|requires?\s+(?:an?\s+)?nvidia|cuda[- ]only)\b",
+    re.IGNORECASE,
+)
+AMD_CONTEXT_RE = re.compile(r"\b(?:amd|rocm|radeon|hip)\b", re.IGNORECASE)
 NON_LINUX_RE = re.compile(
     r"\b(?:windows\s*(?:10|11)?|win32|wsl2?|macos|osx|darwin)[- ]only\b|"
     r"\[(?:windows|macos)\]|\brequires?\s+(?:windows|macos)\b",
@@ -238,7 +243,9 @@ def classify_issue(
 
     has_target = TARGET_GFX in targets
     other_targets = tuple(target for target in targets if target != TARGET_GFX)
-    nvidia_only = bool(NVIDIA_RE.search(text)) and not has_target
+    nvidia_only = bool(NVIDIA_RE.search(text)) and not has_target and (
+        bool(NVIDIA_EXCLUSIVE_RE.search(text)) or not AMD_CONTEXT_RE.search(text)
+    )
     if nvidia_only:
         reasons.append("issue is NVIDIA-only")
     if targets and not has_target:

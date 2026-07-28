@@ -17,8 +17,8 @@ Guide phase 5 of the standalone engine.
 
 1. Plan only; never modify the checkout.
 2. Use only the Implement API role.
-3. Ground target paths in Locate output and preserve weak baseline evidence as
-   uncertainty.
+3. Require an executed `reproduced` RX 7900 baseline before planning, for every
+   difficulty level.
 4. Distinguish root-cause changes from mitigations.
 
 ## Guided intake

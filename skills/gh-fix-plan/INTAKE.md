@@ -3,22 +3,21 @@
 ## Round 1
 
 Ask together: existing run directory, reuse current Plan or rewind Plan, and
-whether incomplete baseline evidence is acceptable as an explicitly speculative
-plan.
+whether Reproduce has an executed `reproduced` baseline.
 
 Status 1/1: `Preparing an evidence-grounded plan with the Implement role.`
 
 ## Rendering rule
 
-State that this phase does not edit code and that weak Locate/Reproduce evidence
-will remain visible rather than being upgraded to confidence.
+State that this phase does not edit code. Plan is blocked when baseline status
+is `not_run`, `no_command`, or `not_reproduced`, regardless of difficulty.
 
 Plan summary:
 
 ```text
 Run: <run-dir>
 Phase: plan only
-Evidence policy: require baseline | allow speculative
+Evidence policy: executed reproduced baseline required
 Output: implementation-plan.v1.json
 ```
 

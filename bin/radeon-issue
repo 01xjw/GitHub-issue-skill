@@ -13,6 +13,7 @@ def _library_path() -> Path:
     candidates = [
         Path(override).expanduser() if override else None,
         Path(__file__).resolve().parents[1] / "shared" / "scripts",
+        Path(__file__).resolve().parents[1] / "share" / "radeon-issue",
         Path.home() / ".local" / "share" / "radeon-issue",
     ]
     for candidate in candidates:

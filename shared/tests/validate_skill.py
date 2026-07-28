@@ -9,11 +9,11 @@ Checks that a skill directory is internally consistent and installable:
   3. SKILL.md links to INTAKE.md, RUNTIME.md, and every phase doc it lists
   4. Every phase doc referenced by SKILL.md exists, and every phase doc on disk
      is referenced
-  5. Phase docs have an Objective and pipe their output through tee
+  5. Phase docs have an Objective and delegate status/logging to radeon-issue
   6. Every {{VAR}} used anywhere is declared in RUNTIME.md
   7. Relative markdown links resolve
   8. Python scripts parse
-  9. The skill names the contracts it consumes and produces
+  9. The skill documents standalone structured outputs
 
 Usage:
     python3 validate_skill.py --skill-dir skills/gh-locate
@@ -35,7 +35,7 @@ MIN_BYTES = 200
 # Variables the runtime layer supplies to every skill; a skill need not
 # redeclare them, but it may.
 UNIVERSAL_VARS = {
-    "SKILL_DIR", "SCRIPTS_DIR", "GH_PROJECT_ROOT", "GH_BIN", "GH_PY",
+    "SKILL_DIR", "SCRIPTS_DIR",
     "RUN_DIR", "LOGS_DIR", "PROGRESS_FILE", "TASK_ID", "DEMO_MODE",
 }
 
@@ -147,7 +147,7 @@ def check_runtime(skill: Path) -> list[Check]:
         Check("RUNTIME.md", "declares timeouts",
               re.search(r"timeout \d+", text, re.IGNORECASE) is not None),
         Check("RUNTIME.md", "lists bundled scripts",
-              "gh_env.py" in text and "run_state.py" in text),
+              "radeon_issue.py" in text and "run_state.py" in text),
     ]
 
 
@@ -163,8 +163,12 @@ def check_phases(skill: Path) -> list[Check]:
                             re.search(r"^##\s+Objective", text, re.MULTILINE) is not None))
         checks.append(Check("phases", f"{name}: declares timeout",
                             re.search(r"timeout", text, re.IGNORECASE) is not None))
-        checks.append(Check("phases", f"{name}: tees its log",
-                            "tee -a" in text))
+        checks.append(Check(
+            "phases",
+            f"{name}: delegates logging",
+            "radeon-issue" in text
+            and re.search(r"log|日志", text, re.IGNORECASE) is not None,
+        ))
         checks.append(Check("phases", f"{name}: has Completion",
                             re.search(r"^##\s+Completion", text, re.MULTILINE) is not None))
     return checks
@@ -213,7 +217,7 @@ def check_scripts(skill: Path) -> list[Check]:
     scripts = skill / "scripts"
     if not scripts.is_dir():
         return [Check("scripts", "directory exists", True, "none bundled")]
-    for path in sorted(scripts.glob("*.py")):
+    for path in sorted(scripts.rglob("*.py")):
         try:
             ast.parse(path.read_text(encoding="utf-8"))
             checks.append(Check("scripts", f"{path.name}: parses", True))
@@ -224,15 +228,22 @@ def check_scripts(skill: Path) -> list[Check]:
 
 def check_contracts(skill: Path) -> list[Check]:
     text = "".join(p.read_text(encoding="utf-8") for p in skill.rglob("*.md"))
-    known = ("intake.v1", "location-plan.v1", "reproduction-report.v1",
-             "implementation-plan.v1", "change-set.v1", "validation-report.v1",
-             "solution-report.v1")
+    known = (
+        "location-plan.v1",
+        "reproduction-report.v1",
+        "implementation-plan.v1",
+        "change-set.v1",
+        "validation-report.v1",
+        "solution-report.v1",
+        "result.json",
+        "progress.json",
+    )
     mentioned = [c for c in known if c in text]
     return [
-        Check("contracts", "names at least one contract", bool(mentioned),
+        Check("outputs", "names structured output", bool(mentioned),
               ", ".join(mentioned)),
-        Check("contracts", "documents validation",
-              "validate_handoff.py" in text or "record" in text),
+        Check("outputs", "documents persistence",
+              "atomic" in text.casefold() or "原子" in text),
     ]
 
 

@@ -30,5 +30,6 @@ The phase log uses STARTING/DONE/FAILED banners and 30-second heartbeat.
 ## Completion
 
 DONE reports `reproduced`, `not_reproduced`, `not_run`, or `no_command`.
-Validation can confirm a fix only when an executed baseline genuinely failed.
-Resume with `--from-phase reproduce` after changing execution mode or backend.
+Plan is blocked unless the executed baseline is `reproduced`, regardless of
+difficulty. Resume with `--from-phase reproduce` after changing execution mode
+or backend.

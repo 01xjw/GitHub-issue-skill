@@ -1,31 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install the six github-agent skills for Claude Code, OpenCode, and Cursor.
+# Install the seven standalone Radeon skills and terminal CLI.
 #
 # Each skill is self-contained after install: the shared scripts under
 # shared/scripts/ are copied into every skill's scripts/ directory, so an
 # installed skill never reaches back into this repo.
 
-SKILL_NAMES=(gh-screen gh-locate gh-fix-plan gh-implement gh-validate gh-publish)
+PRIMARY_SKILLS=(radeon-issue-fix)
+LEGACY_SKILLS=(gh-screen gh-locate gh-fix-plan gh-implement gh-validate gh-publish)
+ALL_SKILLS=("${PRIMARY_SKILLS[@]}" "${LEGACY_SKILLS[@]}")
+SKILL_NAMES=("${PRIMARY_SKILLS[@]}")
 MODE="copy"
 ONLY=""
 CURSOR_PROJECT=""
 
 usage() {
   cat <<'EOF'
-Install the github-agent skill suite.
+Install the standalone Radeon issue skill suite.
 
 Usage:
-  ./install.sh                          Install all six globally
+  ./install.sh                          Install primary standalone skill + CLI
+  ./install.sh --legacy                 Also install six legacy phase skills
   ./install.sh --only gh-locate         Install one skill
   ./install.sh --project /path/to/proj  Install into a project
   ./install.sh --link                   Symlink instead of copy (development)
-  ./install.sh --uninstall              Remove all six
+  ./install.sh --uninstall              Remove default skill and CLI
 
 Options:
   --project PATH   Install under PATH/.claude and PATH/.cursor
   --only NAME      Install a single skill; repeatable
+  --legacy         Install the six legacy phase skills as well
   --link           Symlink the skill dir so repo edits take effect immediately
   --copy           Copy files (default)
   --uninstall      Remove installed skills and generated rules
@@ -36,6 +41,7 @@ EOF
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHARED_SCRIPTS="$REPO_ROOT/shared/scripts"
 SHARED_TESTS="$REPO_ROOT/shared/tests"
+CLI_SOURCE="$REPO_ROOT/bin/radeon-issue"
 UNINSTALL=0
 declare -a SELECTED=()
 
@@ -47,6 +53,8 @@ while [[ $# -gt 0 ]]; do
     --only)
       [[ $# -ge 2 ]] || { echo "Missing value for --only" >&2; exit 1; }
       SELECTED+=("$2"); shift 2 ;;
+    --legacy)
+      SKILL_NAMES=("${ALL_SKILLS[@]}"); shift ;;
     --link)      MODE="link"; shift ;;
     --copy)      MODE="copy"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
@@ -58,7 +66,7 @@ done
 if [[ ${#SELECTED[@]} -gt 0 ]]; then
   for name in "${SELECTED[@]}"; do
     found=0
-    for known in "${SKILL_NAMES[@]}"; do
+    for known in "${ALL_SKILLS[@]}"; do
       [[ "$name" == "$known" ]] && found=1 && break
     done
     [[ $found -eq 1 ]] || {
@@ -72,6 +80,8 @@ fi
 
 CLAUDE_BASE="${CURSOR_PROJECT:-$HOME}"
 CURSOR_BASE="${CURSOR_PROJECT:-$HOME}"
+CLI_BIN_DIR="${CURSOR_PROJECT:-$HOME}/.local/bin"
+CLI_LIB_DIR="${CURSOR_PROJECT:-$HOME}/.local/share/radeon-issue"
 
 # --- uninstall -------------------------------------------------------------
 
@@ -83,6 +93,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
     rm -f  "${CURSOR_BASE}/.cursor/rules/${SKILL_NAME}.mdc"
     echo "  removed $SKILL_NAME"
   done
+  rm -f "$CLI_BIN_DIR/radeon-issue"
+  rm -rf "$CLI_LIB_DIR"
+  echo "  removed radeon-issue CLI"
   echo "Done."
   exit 0
 fi
@@ -97,7 +110,9 @@ require_file() {
 }
 
 require_dir "$SHARED_SCRIPTS"
-for script in gh_env.py run_state.py validate_handoff.py summarize.py; do
+require_dir "$SHARED_SCRIPTS/radeon_issue"
+require_file "$CLI_SOURCE"
+for script in gh_env.py run_state.py validate_handoff.py summarize.py radeon_issue.py; do
   require_file "$SHARED_SCRIPTS/$script"
 done
 
@@ -117,7 +132,9 @@ skill_description() {
       echo "Module 4a of the GitHub issue-fix pipeline. Use when the user asks to validate or verify a fix, run GPU numerical checks, or compare baseline against fixed behavior." ;;
     gh-publish)
       echo "Module 4b of the GitHub issue-fix pipeline. Use when the user asks to publish a fix, write a PR description, or open a draft pull request for completed work." ;;
-    *) echo "A skill in the github-agent issue-fix pipeline." ;;
+    radeon-issue-fix)
+      echo "Standalone RX 7900/gfx1100 Issue-to-Draft-PR workflow. Use for a seven-day single-repository scan, hardware-gated reproduction, isolated implementation and validation, and optional Draft PR." ;;
+    *) echo "A thin phase skill for the standalone Radeon issue workflow." ;;
   esac
 }
 
@@ -142,7 +159,7 @@ install_skill() {
     # Linked installs need the shared scripts inside the repo tree, since the
     # link points back here. Sync them first so both modes behave the same.
     mkdir -p "$SOURCE_DIR/scripts" "$SOURCE_DIR/tests"
-    cp "$SHARED_SCRIPTS"/*.py "$SOURCE_DIR/scripts/"
+    cp -R "$SHARED_SCRIPTS"/. "$SOURCE_DIR/scripts/"
     cp "$SHARED_TESTS/validate_skill.py" "$SOURCE_DIR/tests/"
     write_test_shim "$SOURCE_DIR/tests/validate.py"
     ln -s "$SOURCE_DIR" "$DEST_DIR"
@@ -151,7 +168,7 @@ install_skill() {
     mkdir -p "$DEST_DIR"
     cp -R "$SOURCE_DIR"/. "$DEST_DIR"/
     mkdir -p "$DEST_DIR/scripts" "$DEST_DIR/tests"
-    cp "$SHARED_SCRIPTS"/*.py "$DEST_DIR/scripts/"
+    cp -R "$SHARED_SCRIPTS"/. "$DEST_DIR/scripts/"
     cp "$SHARED_TESTS/validate_skill.py" "$DEST_DIR/tests/"
     write_test_shim "$DEST_DIR/tests/validate.py"
     echo "  copied  -> $DEST_DIR"
@@ -189,6 +206,23 @@ ${SKILL_BODY_ABS}" > "$CURSOR_RULE_DEST"
   echo "          rule:    $CURSOR_RULE_DEST"
 }
 
+install_cli() {
+  mkdir -p "$CLI_BIN_DIR" "$(dirname "$CLI_LIB_DIR")"
+  rm -rf "$CLI_LIB_DIR"
+  rm -f "$CLI_BIN_DIR/radeon-issue"
+  if [[ "$MODE" == "link" ]]; then
+    ln -s "$SHARED_SCRIPTS" "$CLI_LIB_DIR"
+    ln -s "$CLI_SOURCE" "$CLI_BIN_DIR/radeon-issue"
+  else
+    mkdir -p "$CLI_LIB_DIR"
+    cp -R "$SHARED_SCRIPTS"/. "$CLI_LIB_DIR/"
+    cp "$CLI_SOURCE" "$CLI_BIN_DIR/radeon-issue"
+  fi
+  chmod +x "$CLI_BIN_DIR/radeon-issue" "$CLI_LIB_DIR/radeon_issue.py"
+  echo "  CLI:      $CLI_BIN_DIR/radeon-issue"
+  echo "  library:  $CLI_LIB_DIR"
+}
+
 # Each installed skill gets a tests/validate.py that runs the shared validator
 # against itself, so a skill can be checked without this repo present.
 write_test_shim() {
@@ -214,8 +248,9 @@ SHIM
   chmod +x "$1"
 }
 
-echo "Installing github-agent skills (${MODE})..."
+echo "Installing standalone Radeon skills (${MODE})..."
 echo "  target: ${CLAUDE_BASE}/.claude/skills/"
+install_cli
 for SKILL_NAME in "${SKILL_NAMES[@]}"; do
   echo ""
   echo "=== $SKILL_NAME ==="
@@ -230,18 +265,12 @@ echo "Installed: ${SKILL_NAMES[*]}"
 echo "Compatible with: Claude Code, OpenCode, Cursor"
 echo ""
 
-# The suite is useless without the engine, so check for it now rather than
-# letting the first skill invocation be the thing that discovers it is missing.
-echo "Checking that the engine is reachable..."
-if python3 "$SHARED_SCRIPTS/gh_env.py" --check; then
-  echo ""
-  echo "Ready. Start with:"
-  echo "  Use gh-screen to find ROCm issues worth fixing."
-else
-  echo ""
-  echo "The skills are installed, but the github-agent engine was not found."
-  echo "Set GH_PROJECT_ROOT, or install the engine:"
-  echo "  cd github-agent-project && python3 -m venv .venv && \\"
-  echo "      .venv/bin/pip install -e '.[dev]'"
-  exit 1
-fi
+echo "Checking the standalone CLI..."
+"$CLI_BIN_DIR/radeon-issue" --help >/dev/null
+echo ""
+echo "Next:"
+echo "  export PATH=\"$CLI_BIN_DIR:\$PATH\""
+echo "  radeon-issue configure implement-api"
+echo "  radeon-issue configure validate-api"
+echo "  radeon-issue configure github"
+echo "  radeon-issue doctor"

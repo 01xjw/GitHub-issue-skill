@@ -35,7 +35,9 @@ from .patching import (
     apply_edits,
     git_diff,
     normalize_test_commands,
+    rollback,
     run_tests,
+    test_integrity_findings,
     write_test_report,
 )
 from .state import PHASE_NAMES, RunState, atomic_write_json, read_json, utc_now
@@ -811,14 +813,73 @@ class Pipeline:
             raise PipelineError("implement response requires an edits array")
         commands = normalize_test_commands(response.get("test_commands", []))
         phase_dir = self.state.phase_dir("implement")
+        allowed_paths = {str(value) for value in (plan.get("target_files") or [])}
+        outside = [
+            str(edit.get("path", ""))
+            for edit in edits
+            if str(edit.get("path", "")) not in allowed_paths
+        ]
+        if outside:
+            raise PipelineError(
+                "implementation attempted files outside the approved plan: "
+                + ", ".join(outside)
+            )
+        if not self.execute:
+            diff_path = phase_dir / "patch.diff"
+            diff_path.write_text("", encoding="utf-8")
+            test_report = {
+                "schema_version": "radeon-test-report.v1",
+                "passed": None,
+                "reason": "run without --execute",
+                "commands": [],
+            }
+            _write_json(phase_dir / "test-report.json", test_report)
+            change_set = {
+                "schema_version": "radeon-change-set.v1",
+                "task_id": self.state.config.get("task_id"),
+                "summary": response.get("summary", ""),
+                "status": "planned",
+                "changed_files": [],
+                "edits": edits,
+                "test_commands": commands,
+                "test_report": test_report,
+                "patch_ref": str(diff_path),
+                "created_at": utc_now(),
+            }
+            path = phase_dir / "change-set.v1.json"
+            _write_json(path, change_set)
+            self.state.record_artifact("change_set", path)
+            self.state.record_artifact("patch", diff_path)
+            log.write(
+                f"Planned {len(edits)} structured edits; no files changed "
+                "because --execute was not provided"
+            )
+            return (
+                {
+                    "change_set": str(path),
+                    "patch": str(diff_path),
+                    "test_report": str(phase_dir / "test-report.json"),
+                },
+                {"planned_edits": len(edits), "changed_files": 0, "tests_passed": None},
+            )
         changed = apply_edits(checkout, edits, phase_dir / "snapshot")
         diff = git_diff(checkout, runner=self.command_runner)
         if not diff.strip():
             raise PipelineError("structured edits produced an empty git diff")
         diff_path = phase_dir / "patch.diff"
         diff_path.write_text(diff, encoding="utf-8")
+        integrity = test_integrity_findings(diff)
+        integrity_path = phase_dir / "test-integrity.json"
+        _write_json(
+            integrity_path,
+            {
+                "schema_version": "radeon-test-integrity.v1",
+                "passed": not integrity,
+                "findings": integrity,
+            },
+        )
 
-        if self.execute and commands:
+        if commands:
             execution_env = _sanitized_execution_env(self.config)
             execution_env["PYTHONPYCACHEPREFIX"] = str(
                 phase_dir / "test-logs" / "pycache"
@@ -839,13 +900,25 @@ class Pipeline:
                 "schema_version": "radeon-test-report.v1",
                 "passed": None,
                 "reason": (
-                    "run without --execute"
-                    if not self.execute
-                    else "implementation proposed no test commands"
+                    "implementation proposed no test commands"
                 ),
                 "commands": [],
             }
             _write_json(phase_dir / "test-report.json", test_report)
+        quality_passed = test_report.get("passed") is True and not integrity
+        rolled_back = False
+        feedback = None
+        if not quality_passed:
+            rollback(checkout, phase_dir / "snapshot")
+            rolled_back = True
+            feedback = {
+                "to_phase": "plan",
+                "reason": (
+                    "test integrity findings"
+                    if integrity
+                    else test_report.get("reason") or "tests failed or were not run"
+                ),
+            }
         change_set = {
             "schema_version": "radeon-change-set.v1",
             "task_id": self.state.config.get("task_id"),
@@ -854,6 +927,14 @@ class Pipeline:
             "edits": edits,
             "test_commands": commands,
             "test_report": test_report,
+            "test_integrity": {
+                "passed": not integrity,
+                "findings": integrity,
+                "ref": str(integrity_path),
+            },
+            "quality_gate": {"passed": quality_passed},
+            "rolled_back": rolled_back,
+            "feedback": feedback,
             "patch_ref": str(diff_path),
             "created_at": utc_now(),
         }
@@ -862,17 +943,29 @@ class Pipeline:
         self.state.set_value("changed_files", changed)
         self.state.record_artifact("change_set", path)
         self.state.record_artifact("patch", diff_path)
+        self.state.record_artifact("test_integrity", integrity_path)
         log.write(
             f"Applied {len(edits)} structured edits across {len(changed)} files; "
-            f"tests_passed={test_report.get('passed')}"
+            f"tests_passed={test_report.get('passed')} "
+            f"integrity_passed={not integrity} rolled_back={rolled_back}"
         )
+        if not quality_passed:
+            raise PipelineError(
+                "implementation quality gate failed; changes were rolled back and "
+                "structured feedback was written for --from-phase plan"
+            )
         return (
             {
                 "change_set": str(path),
                 "patch": str(diff_path),
                 "test_report": str(phase_dir / "test-report.json"),
+                "test_integrity": str(integrity_path),
             },
-            {"changed_files": len(changed), "tests_passed": test_report.get("passed")},
+            {
+                "changed_files": len(changed),
+                "tests_passed": test_report.get("passed"),
+                "integrity_passed": not integrity,
+            },
         )
 
     # -- phase 7 ---------------------------------------------------------
@@ -910,6 +1003,9 @@ class Pipeline:
             fixed_results
         ) and all(int(result.get("returncode", 1)) == 0 for result in fixed_results)
         test_passed = change_set.get("test_report", {}).get("passed") is True
+        integrity_passed = (
+            change_set.get("test_integrity", {}).get("passed") is True
+        )
         has_evidence = (
             self.execute and bool(commands) and bool(baseline_results) and bool(fixed_results)
         )
@@ -921,12 +1017,14 @@ class Pipeline:
                 and baseline_failed
                 and fixed_succeeded
                 and test_passed
+                and integrity_passed
             )
         deterministic = {
             "target_gfx1100": self.hardware.exact_gfx1100,
             "baseline_failed": baseline_failed,
             "fixed_succeeded": fixed_succeeded,
             "tests_passed": test_passed,
+            "test_integrity_passed": integrity_passed,
             "has_complete_evidence": has_evidence,
             "fix_confirmed": fix_confirmed,
         }
@@ -1079,31 +1177,53 @@ class Pipeline:
         repo = str(self.state.config["repo"])
         owner = str(self.state.data.get("github_user") or self.github.auth_user())
         base = self.github.default_branch(repo)
-        branch = (
-            f"radeon-issue/{issue.get('number')}-"
-            f"{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-        )
         changed = [str(path) for path in (self.state.data.get("changed_files") or [])]
-        commands = (
-            ["git", "switch", "-c", branch],
-            ["git", "add", "--", *changed],
-            [
-                "git",
-                "commit",
-                "-s",
-                "-m",
-                f"fix: address RX 7900 issue #{issue.get('number')}",
-            ],
+        diff_probe = run_command(
+            ["git", "diff", "--quiet"],
+            cwd=checkout,
+            runner=self.command_runner,
+            timeout=60,
         )
-        for command in commands:
-            result = run_command(
-                command,
+        if diff_probe.returncode == 1:
+            branch = (
+                f"radeon-issue/{issue.get('number')}-"
+                f"{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+            )
+            commands = (
+                ["git", "switch", "-c", branch],
+                ["git", "add", "--", *changed],
+                [
+                    "git",
+                    "commit",
+                    "-s",
+                    "-m",
+                    f"fix: address RX 7900 issue #{issue.get('number')}",
+                ],
+            )
+            for command in commands:
+                result = run_command(
+                    command,
+                    cwd=checkout,
+                    runner=self.command_runner,
+                    timeout=180,
+                )
+                if result.returncode != 0:
+                    raise PipelineError(f"{' '.join(command[:2])} failed")
+        elif diff_probe.returncode == 0:
+            current = run_command(
+                ["git", "branch", "--show-current"],
                 cwd=checkout,
                 runner=self.command_runner,
-                timeout=180,
+                timeout=60,
             )
-            if result.returncode != 0:
-                raise PipelineError(f"{' '.join(command[:2])} failed")
+            branch = current.stdout.strip()
+            if current.returncode != 0 or not branch.startswith("radeon-issue/"):
+                raise PipelineError(
+                    "no uncommitted patch and current branch is not a prior "
+                    "radeon-issue publication branch"
+                )
+        else:
+            raise PipelineError("could not inspect checkout diff before publication")
         fork = self.github.ensure_fork(repo, owner)
         remote_url = f"https://github.com/{fork}.git"
         probe = run_command(

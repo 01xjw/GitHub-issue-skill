@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 
 from radeon_issue.hardware import LocalHardware  # noqa: E402
+from radeon_issue.github_api import CommandResult  # noqa: E402
 from radeon_issue.pipeline import Pipeline  # noqa: E402
 from radeon_issue.state import RunState, read_json  # noqa: E402
 
@@ -76,6 +78,17 @@ class FakeValidateClient:
             "risks": [],
             "recommendation": "ready for maintainer review",
         }
+
+
+class FakePublishGitHub:
+    def default_branch(self, repo: str) -> str:
+        return "main"
+
+    def ensure_fork(self, repo: str, owner: str) -> str:
+        return f"{owner}/{repo.split('/', 1)[1]}"
+
+    def open_draft_pr(self, **_kwargs) -> str:
+        return "https://github.com/owner/repo/pull/99"
 
 
 class PipelineTests(unittest.TestCase):
@@ -219,6 +232,132 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual("not_run", reproduction["execution"]["status"])
                 with self.assertRaisesRegex(Exception, "Plan is blocked"):
                     pipeline.run(from_phase="plan", stop_after="plan")
+
+    def test_feature_gap_without_issue_command_uses_generated_failing_baseline(self) -> None:
+        issue = {
+            "number": 9,
+            "state": "open",
+            "title": "Feature gap: `value` should return two on RX 7900",
+            "body": "The expected ROCm behavior is currently not implemented.",
+            "created_at": "2026-07-25T00:00:00Z",
+            "updated_at": "2026-07-27T00:00:00Z",
+            "html_url": "https://github.com/owner/repo/issues/9",
+            "labels": ["feature"],
+        }
+        state = RunState.create(
+            "owner/repo",
+            parent=self.root / "runs-feature-gap",
+            config={"execute": True, "backend": "local", "timeout": 60},
+        )
+        pipeline = Pipeline(
+            state,
+            {
+                "implement_api_key_env": "IMPL_KEY",
+                "validate_api_key_env": "VALID_KEY",
+            },
+            {"IMPL_KEY": "secret-a", "VALID_KEY": "secret-b"},
+            github=FakeGitHub(self.fixture, issue),
+            implement_client=FakeImplementClient(),
+            validate_client=FakeValidateClient(),
+            hardware_detector=lambda: LocalHardware(
+                ("gfx1100",), 1, 24.0, "test"
+            ),
+            execute=True,
+            selector=lambda candidates: candidates[0],
+            timeout=60,
+        )
+        pipeline.run(from_phase="scan", stop_after="reproduce")
+        reproduction = read_json(
+            state.path
+            / "phases"
+            / "04-reproduce"
+            / "reproduction-report.v1.json"
+        )
+        self.assertEqual("implement_api", reproduction["command_source"])
+        self.assertEqual("reproduced", reproduction["execution"]["status"])
+        self.assertTrue(reproduction["mandatory_for_plan"])
+
+    def test_publication_uses_new_signed_branch_and_mocked_draft_pr(self) -> None:
+        (self.fixture / "bug.py").write_text(
+            "def value():\n    return 2\n", encoding="utf-8"
+        )
+        state = RunState.create("owner/repo", parent=self.root / "publish-run")
+        state.set_value("checkout", str(self.fixture))
+        state.set_value("github_user", "contributor")
+        state.set_value("changed_files", ["bug.py"])
+
+        def runner(argv, **kwargs):
+            if argv[:3] == ["git", "remote", "get-url"]:
+                return CommandResult(2, "", "missing")
+            if argv[:3] == ["git", "remote", "add"] or argv[:3] == [
+                "git",
+                "remote",
+                "set-url",
+            ]:
+                return CommandResult(0, "", "")
+            if argv[:2] == ["git", "push"]:
+                return CommandResult(0, "pushed", "")
+            environment = dict(os.environ)
+            environment.update(kwargs.get("env") or {})
+            environment.update(
+                {
+                    "GIT_AUTHOR_NAME": "Test User",
+                    "GIT_AUTHOR_EMAIL": "test@example.com",
+                    "GIT_COMMITTER_NAME": "Test User",
+                    "GIT_COMMITTER_EMAIL": "test@example.com",
+                }
+            )
+            return subprocess.run(
+                argv,
+                cwd=kwargs.get("cwd"),
+                env=environment,
+                capture_output=kwargs.get("capture_output", True),
+                text=kwargs.get("text", True),
+                timeout=kwargs.get("timeout"),
+                check=kwargs.get("check", False),
+            )
+
+        pipeline = Pipeline(
+            state,
+            {
+                "implement_api_key_env": "IMPL_KEY",
+                "validate_api_key_env": "VALID_KEY",
+            },
+            {"IMPL_KEY": "secret-a", "VALID_KEY": "secret-b"},
+            github=FakePublishGitHub(),
+            implement_client=FakeImplementClient(),
+            validate_client=FakeValidateClient(),
+            hardware_detector=lambda: LocalHardware(
+                ("gfx1100",), 1, 24.0, "test"
+            ),
+            command_runner=runner,
+            publish=True,
+        )
+        body = state.phase_dir("publish") / "pr-body.md"
+        body.write_text("Draft body\n", encoding="utf-8")
+        result = pipeline._publish_draft(
+            {"number": 9, "title": "Fix value"}, body
+        )
+        self.assertEqual("draft_pr_opened", result["status"])
+        self.assertEqual(
+            "https://github.com/owner/repo/pull/99", result["pr_url"]
+        )
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=self.fixture,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertTrue(branch.startswith("radeon-issue/9-"))
+        message = subprocess.run(
+            ["git", "log", "-1", "--format=%B"],
+            cwd=self.fixture,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        self.assertIn("Signed-off-by: Test User <test@example.com>", message)
 
 
 if __name__ == "__main__":

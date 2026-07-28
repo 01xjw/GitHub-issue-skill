@@ -166,16 +166,18 @@ class GitHubCLI:
             return destination
         result = self._run(
             [
-                "git",
+                "gh",
+                "repo",
                 "clone",
-                "--depth=1",
-                f"https://github.com/{repo}.git",
+                repo,
                 str(destination),
+                "--",
+                "--depth=1",
             ],
             timeout=1200,
         )
         if result.returncode != 0:
-            raise GitHubError(f"git clone failed (exit {result.returncode})")
+            raise GitHubError(f"gh repo clone failed (exit {result.returncode})")
         return destination
 
     def default_branch(self, repo: str) -> str:

@@ -37,6 +37,11 @@ class HardwareGateTests(unittest.TestCase):
     def test_other_amd_and_nvidia_only_rejected(self) -> None:
         self.assert_class("MI300X gfx942 crash", "rejected", False)
         self.assert_class("Only fails on NVIDIA H100", "rejected", False)
+        self.assert_class(
+            "Works on H100 but the same operator fails on ROCm Linux",
+            "generic",
+            True,
+        )
 
     def test_platform_and_topology_rejected(self) -> None:
         self.assert_class("Requires Windows 11", "rejected", False)

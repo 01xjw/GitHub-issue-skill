@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -195,3 +196,56 @@ def write_test_report(path: Path, results: list[TestResult]) -> dict[str, Any]:
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return payload
+
+
+def test_integrity_findings(patch: str) -> list[dict[str, str]]:
+    """Flag test edits that can turn red into green without fixing code."""
+    findings: list[dict[str, str]] = []
+    current = ""
+    removed_tolerance: dict[tuple[str, str], float] = {}
+    tolerance = re.compile(
+        r"\b(rtol|atol|tol|tolerance|delta|places)\s*[=:]\s*"
+        r"([0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)",
+        re.I,
+    )
+    for line in patch.splitlines():
+        if line.startswith("+++ b/"):
+            current = line[6:].strip()
+            continue
+        if not re.search(r"(?:^|/)(?:tests?|testing)/|(?:^|/)test_", current, re.I):
+            continue
+        if line.startswith("-") and re.search(
+            r"\b(?:assert|assertEqual|assertTrue|EXPECT_|ASSERT_)", line[1:]
+        ):
+            findings.append(
+                {"path": current, "kind": "assertion_removed", "line": line[1:160]}
+            )
+        if line.startswith("+") and re.search(
+            r"(?:pytest\.mark\.(?:skip|skipif|xfail)|pytest\.skip|GTEST_SKIP|DISABLED_)",
+            line[1:],
+        ):
+            findings.append(
+                {"path": current, "kind": "skip_added", "line": line[1:160]}
+            )
+        if not line.startswith(("+", "-")):
+            continue
+        for name, rendered in tolerance.findall(line[1:]):
+            try:
+                value = float(rendered)
+            except ValueError:
+                continue
+            key = (current, name.casefold())
+            if line.startswith("-"):
+                removed_tolerance[key] = value
+            elif key in removed_tolerance:
+                old = removed_tolerance[key]
+                looser = value < old if name.casefold() == "places" else value > old
+                if looser:
+                    findings.append(
+                        {
+                            "path": current,
+                            "kind": "tolerance_widened",
+                            "line": f"{name}: {old} -> {value}",
+                        }
+                    )
+    return findings

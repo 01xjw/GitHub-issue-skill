@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+
+# Run directories produced by the skills.
+gh_fix_*/
+gh_screen_*/
+
+# Local scratch
+*.log
+.DS_Store

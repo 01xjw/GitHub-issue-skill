@@ -1,0 +1,34 @@
+# Phase 4: Reproduce
+
+**Phase name**: `reproduce`  **Phase number**: 4  **Timeout**: 900s
+
+## Objective
+
+Extract a minimal safe argv-based reproduction command, persist it, and—only
+with `--execute`—capture baseline stdout, stderr, return codes, and gfx1100
+environment evidence.
+
+## Execution
+
+```bash
+radeon-issue resume "{{RUN_DIR}}" --from-phase reproduce --stop-after reproduce
+```
+
+Dry-run writes the plan as `not_run`. Local execution strips API/GitHub secrets
+from the child environment. Docker execution requires an explicit image and
+passes `/dev/kfd` and `/dev/dri`. Shell operators from Issue text are rejected.
+The phase log uses STARTING/DONE/FAILED banners and 30-second heartbeat.
+
+## Outputs
+
+- `phases/04-reproduce/repro.sh`
+- `phases/04-reproduce/baseline.json`
+- `phases/04-reproduce/reproduction-report.v1.json`
+- complete stdout/stderr under `baseline-logs/`
+- `phases/04-reproduce/result.json` and `logs/phase_4_reproduce.log`
+
+## Completion
+
+DONE reports `reproduced`, `not_reproduced`, `not_run`, or `no_command`.
+Validation can confirm a fix only when an executed baseline genuinely failed.
+Resume with `--from-phase reproduce` after changing execution mode or backend.

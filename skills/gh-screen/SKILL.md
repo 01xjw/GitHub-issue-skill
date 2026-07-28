@@ -1,141 +1,57 @@
 ---
 name: gh-screen
-description: "Discover, classify, score, and triage AMD/ROCm GitHub issues, then emit a validated IntakeHandoff for the fix pipeline. Use when asked to find ROCm issues worth fixing, scan a repository for candidates, screen or triage GitHub issues, or produce a task for gh-locate."
-compatibility: claude-code, opencode
+description: "Thin standalone UX for the preflight, seven-day single-repository scan, RX 7900 hardware screening, and interactive candidate selection phases of radeon-issue. Use when asked to scan or triage recent Issues for a local gfx1100 workflow."
+compatibility: claude-code, opencode, cursor
 metadata:
-  workflow: github-agent
-  module: phase-0-screen
+  workflow: radeon-issue
+  module: scan-screen
   audience: maintainers
-  distribution: standalone-skill-repo
+  distribution: standalone
 ---
 
-# gh-screen — Phase 0: Discover and Triage
+# gh-screen — Radeon scan and screen
 
-Turns a repository full of noise into one task worth working on:
-collect issues, classify them, score them, and hand the chosen one downstream
-as a validated `intake.v1` contract.
+This skill does not implement a second pipeline. It guides the first three
+phases of the installed `radeon-issue` standalone engine.
 
-This is the entry point of the pipeline. Everything after it consumes what this
-skill produces.
+## Hard constraints
 
----
+1. Require one explicit `owner/repo`; never fall back to a whitelist.
+2. Default to open Issues created in the last seven UTC days.
+3. Require exact local `gfx1100`.
+4. Reject other AMD gfx, NVIDIA-only, non-Linux, multi-node/multi-GPU, and
+   over-VRAM Issues.
+5. Treat `exact`, `generic`, and `multi_arch` as classifications, not proof.
 
-## The One Thing You Must Understand
+## Guided intake
 
-**A high score is a triage signal, not an engineering conclusion.** Screening
-reads issue text; it has not read the code. Measured on this project's own
-bundled data:
+Read [INTAKE.md](INTAKE.md), then [RUNTIME.md](RUNTIME.md). Ask for repository,
+days, Issue number or interactive choice, and output directory.
 
-| Claim from screening | Reality after review |
-|---|---|
-| 89 sampled issues auto-labelled | 42 needed manual correction |
-| 12 marked `verified_fixed` | only 5 survived a strict evidence check |
-| `gpu_required` on accepted issues | true for 74 of 74 — no discriminating power |
+## Status contract
 
-So: never present a candidate as "confirmed fixable". Present it as "worth
-looking at", and let `gh-locate` decide once it has the code.
+Use the engine's `=== Phase N/8 ... ===` banners, full phase logs, 30-second
+heartbeat, and atomic progress/result/history files. Never simulate completion
+in chat.
 
----
+## Phase files
 
-## Pipeline (4 phases)
+- [Preflight](phases/00-preflight.md)
+- [Collect](phases/01-collect.md)
+- [Analyze](phases/02-analyze.md)
+- [Select](phases/03-select.md)
 
-```
-Phase 0: preflight   — resolve the engine, token, and store; open the run dir
-Phase 1: collect     — scan GitHub, enrich discussions  (skip to use bundled data)
-Phase 2: analyze     — classify, score, build the SQLite store
-Phase 3: select      — rank candidates, user picks one, emit intake.v1
-```
+## Command
 
-Phases 1 and 2 are skipped in `review` mode, which reads the store that already
-exists. That is the fast path and the default when data is present.
-
----
-
-## Hard Constraints (non-negotiable)
-
-1. **Never invent AMD relevance.** A candidate is only ROCm-relevant if the
-   issue text, labels, or linked evidence says so. NV-only hardware mentions
-   (RTX, H100, H200) are a signal *against*, not noise to ignore.
-2. **Merged PR is not proof of a fix.** A merged closing PR lowers priority. It
-   does not by itself justify dropping an open issue.
-3. **No PR bodies or diffs.** Phase 0 evidence is issue text, comments, feature
-   sources, and PR titles only. This discipline is what keeps the handoff
-   honest.
-4. **User picks in Mode A.** This skill ranks and explains. It never
-   auto-selects. Selection is a `select` review event with an audit trail.
-5. **Only `accepted` records can be selected.** `deferred` goes through the
-   escalation flow, never a direct promotion.
-6. **Emit a validated contract.** The `intake.v1` artifact is schema-checked
-   before it is recorded. An unvalidated handoff is not a handoff.
-7. **Report truncation.** If pagination limits were hit, say so. A partial scan
-   presented as complete is a lie about coverage.
-
----
-
-## Modes
-
-- `review` (default): phases 0, 2 (store only), 3 — use bundled/existing data. No token needed, under a minute.
-- `full`: phases 0-3 — fresh GitHub scan. Needs a token, 5-20 minutes.
-- `select-only`: phases 0, 3 — the store is already current, just pick a task.
-
----
-
-## Guided Intake
-
-See [`INTAKE.md`](INTAKE.md).
-
-**Round 1 questions** (all at once, first turn):
-- `Run plan`: review / full / select-only
-- `Repositories`: default whitelist / specific repo / all in store
-- `Output`: new run directory / existing one
-
-Then read [`RUNTIME.md`](RUNTIME.md), run preflight, and confirm the plan before
-executing.
-
----
-
-## Status Contract
-
-- One short kickoff message before Round 1 questions.
-- Print `=== Phase N/3: <name> — STARTING ===` before each phase.
-- Print `=== Phase N/3: <name> — DONE ===` with a one-line metric after each.
-- Print `=== Phase N/3: <name> — FAILED: <reason> ===` on error, then stop.
-- Every phase pipes through `tee` to `{{LOGS_DIR}}/phase_N_<name>.log`. Never run silently.
-- During a fresh scan, print a heartbeat every 30s with elapsed time and the last log line.
-- Update `{{PROGRESS_FILE}}` at the start and end of each phase via `run_state.py`.
-
----
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| [`INTAKE.md`](INTAKE.md) | Question sets and confirmation block |
-| [`RUNTIME.md`](RUNTIME.md) | Variable map, bootstrap, execution rules |
-| [`phases/00-preflight.md`](phases/00-preflight.md) | Engine, token, store, run dir |
-| [`phases/01-collect.md`](phases/01-collect.md) | `scan` + `enrich-discussions` |
-| [`phases/02-analyze.md`](phases/02-analyze.md) | `analyze-discussions` + `build-store` |
-| [`phases/03-select.md`](phases/03-select.md) | Rank, pick, emit `intake.v1` |
-| `scripts/list_candidates.py` | Ranked candidate table from the store |
-| `scripts/select_candidate.py` | Record the selection, write the handoff |
-| `scripts/gh_env.py` | Engine discovery and preflight (shared) |
-| `scripts/run_state.py` | Run directory and contract state (shared) |
-| `scripts/validate_handoff.py` | Schema validation (shared) |
-| `scripts/summarize.py` | Artifact digests (shared) |
-
----
-
-## Next Skill
-
-On success this prints a task id and run directory. Continue with:
-
-```
-Use gh-locate for task <task_id> in run dir <run_dir>.
+```bash
+radeon-issue run owner/repo --days 7 --stop-after screen
 ```
 
----
+## Next skill
 
-## First-Turn Rule
+Continue the same run directory with `gh-locate` or
+`radeon-issue resume <run-dir>`.
 
-Do not read any file before sending the first visible reply. Send one short
-kickoff status, then the Round 1 question form.
+## First-turn rule
+
+Send one kickoff sentence, then render the Round 1 form before doing work.

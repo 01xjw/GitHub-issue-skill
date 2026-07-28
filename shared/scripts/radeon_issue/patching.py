@@ -1,0 +1,197 @@
+"""Transactional structured edits and non-shell test execution."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from .github_api import CommandResult, Runner, run_command
+
+
+class PatchError(RuntimeError):
+    """A proposed edit or test command was unsafe or invalid."""
+
+
+@dataclass(slots=True)
+class TestResult:
+    command: list[str]
+    returncode: int
+    stdout_ref: str
+    stderr_ref: str
+
+    @property
+    def passed(self) -> bool:
+        return self.returncode == 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "command": self.command,
+            "returncode": self.returncode,
+            "passed": self.passed,
+            "stdout_ref": self.stdout_ref,
+            "stderr_ref": self.stderr_ref,
+        }
+
+
+def safe_path(checkout: Path, relative: str) -> Path:
+    if not relative or Path(relative).is_absolute():
+        raise PatchError("edit path must be relative")
+    root = checkout.resolve()
+    candidate = (root / relative).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as error:
+        raise PatchError(f"edit escapes checkout: {relative}") from error
+    if ".git" in Path(relative).parts:
+        raise PatchError("editing .git is forbidden")
+    return candidate
+
+
+def validate_edits(checkout: Path, edits: list[dict[str, Any]]) -> list[tuple[Path, str, str]]:
+    if not edits:
+        raise PatchError("implementation returned no edits")
+    validated: list[tuple[Path, str, str]] = []
+    seen: set[Path] = set()
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise PatchError(f"edit {index} must be an object")
+        path = safe_path(checkout, str(edit.get("path", "")))
+        old = str(edit.get("old_string", ""))
+        new = str(edit.get("new_string", ""))
+        if not path.is_file():
+            raise PatchError(f"edit target does not exist: {edit.get('path')}")
+        if not old:
+            raise PatchError(f"edit {index} has an empty old_string")
+        content = path.read_text(encoding="utf-8")
+        if content.count(old) != 1:
+            raise PatchError(
+                f"old_string for {edit.get('path')} must match exactly once"
+            )
+        if path in seen:
+            raise PatchError(
+                f"multiple edits to {edit.get('path')} must be combined into one edit"
+            )
+        seen.add(path)
+        validated.append((path, old, new))
+    return validated
+
+
+def apply_edits(
+    checkout: Path,
+    edits: list[dict[str, Any]],
+    snapshot_dir: Path,
+) -> list[str]:
+    validated = validate_edits(checkout, edits)
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    originals: dict[Path, str] = {}
+    changed: list[str] = []
+    try:
+        for path, old, new in validated:
+            relative = path.relative_to(checkout.resolve())
+            content = path.read_text(encoding="utf-8")
+            originals[path] = content
+            backup = snapshot_dir / relative
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.write_text(content, encoding="utf-8")
+            temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            temp.write_text(content.replace(old, new, 1), encoding="utf-8")
+            temp.replace(path)
+            changed.append(str(relative))
+    except Exception:
+        for path, content in originals.items():
+            path.write_text(content, encoding="utf-8")
+        raise
+    return changed
+
+
+def rollback(checkout: Path, snapshot_dir: Path) -> None:
+    if not snapshot_dir.is_dir():
+        return
+    for source in snapshot_dir.rglob("*"):
+        if source.is_file():
+            relative = source.relative_to(snapshot_dir)
+            destination = safe_path(checkout, str(relative))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+
+
+def normalize_test_commands(value: Any) -> list[list[str]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise PatchError("test_commands must be a list of argv lists")
+    commands: list[list[str]] = []
+    for command in value:
+        if not isinstance(command, list) or not command:
+            raise PatchError("every test command must be a non-empty argv list")
+        argv = [str(item) for item in command]
+        if any("\x00" in item or "\n" in item for item in argv):
+            raise PatchError("test command contains an invalid character")
+        commands.append(argv)
+    return commands
+
+
+def run_tests(
+    checkout: Path,
+    commands: list[list[str]],
+    logs_dir: Path,
+    *,
+    timeout: int = 900,
+    env: dict[str, str] | None = None,
+    runner: Runner = subprocess.run,
+) -> list[TestResult]:
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    results: list[TestResult] = []
+    for index, command in enumerate(commands):
+        try:
+            outcome = run_command(
+                command,
+                cwd=checkout,
+                env=env,
+                timeout=timeout,
+                runner=runner,
+            )
+        except subprocess.TimeoutExpired:
+            outcome = CommandResult(124, "", f"timed out after {timeout}s\n")
+        stdout_path = logs_dir / f"test_{index:02d}.stdout.log"
+        stderr_path = logs_dir / f"test_{index:02d}.stderr.log"
+        stdout_path.write_text(outcome.stdout, encoding="utf-8")
+        stderr_path.write_text(outcome.stderr, encoding="utf-8")
+        results.append(
+            TestResult(
+                command=command,
+                returncode=outcome.returncode,
+                stdout_ref=str(stdout_path),
+                stderr_ref=str(stderr_path),
+            )
+        )
+    return results
+
+
+def git_diff(checkout: Path, *, runner: Runner = subprocess.run) -> str:
+    result = run_command(
+        ["git", "diff", "--no-ext-diff", "--binary"],
+        cwd=checkout,
+        runner=runner,
+        timeout=120,
+    )
+    if result.returncode != 0:
+        raise PatchError("git diff failed")
+    return result.stdout
+
+
+def write_test_report(path: Path, results: list[TestResult]) -> dict[str, Any]:
+    payload = {
+        "schema_version": "radeon-test-report.v1",
+        "passed": bool(results) and all(result.passed for result in results),
+        "commands": [result.to_dict() for result in results],
+    }
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return payload

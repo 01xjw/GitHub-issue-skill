@@ -1,0 +1,17 @@
+# Standalone radeon-issue role registry template.
+# Endpoint and key values are supplied only through the named environment
+# variables. Model placeholders are rendered from non-secret config.yaml.
+schema_version: radeon-agent-registry.v1
+agents:
+  implement:
+    type: openai_compatible
+    endpoint_env: RADEON_ISSUE_IMPLEMENT_BASE_URL
+    api_key_env: RADEON_ISSUE_IMPLEMENT_API_KEY
+    model: "{{IMPLEMENT_MODEL}}"
+    family: "{{IMPLEMENT_FAMILY}}"
+  validate:
+    type: openai_compatible
+    endpoint_env: RADEON_ISSUE_VALIDATE_BASE_URL
+    api_key_env: RADEON_ISSUE_VALIDATE_API_KEY
+    model: "{{VALIDATE_MODEL}}"
+    family: "{{VALIDATE_FAMILY}}"

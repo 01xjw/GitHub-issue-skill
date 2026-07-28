@@ -1,136 +1,51 @@
 ---
 name: gh-publish
-description: "Judge whether a fix is complete, draft an honest PR description with AI disclosure, follow the repository's contribution rules, and open a Draft PR after explicit confirmation. Use when asked to publish, open a PR, or write up a fix that gh-validate has assessed."
-compatibility: claude-code, opencode
+description: "Thin standalone UX for radeon-issue final reporting and optional Draft PR publication. Requires deterministic fix confirmation, uses gh credential storage, pushes a new branch to the authenticated user's fork, and preserves disclosure. Use after independent validation."
+compatibility: claude-code, opencode, cursor
 metadata:
-  workflow: github-agent
-  module: module-4b-publish
+  workflow: radeon-issue
+  module: publish-report
   audience: maintainers
-  distribution: standalone-skill-repo
+  distribution: standalone
 ---
 
-# gh-publish — Module 4b: Completeness and Publication
+# gh-publish — Draft PR and final report
 
-The last gate. Judges whether the work is finished, writes the PR description,
-checks the repository's contribution rules, and opens a Draft PR — only after
-you explicitly say so.
+Guide terminal phase 8 of `radeon-issue`.
 
-This is the only skill that touches a public repository. Everything before it
-was reversible; this is not.
+## Hard constraints
 
----
+1. Report generation is always local; network publication needs `--publish`.
+2. Publication requires `fix_confirmed=true`.
+3. Use a new branch, signed-off commit, personal fork, and Draft PR.
+4. Never embed tokens in remotes, force push, or hide automation disclosure.
 
-## The One Thing You Must Understand
+## Guided intake
 
-**You are asking a maintainer to spend their time.** A PR that overstates its
-evidence costs them more than no PR at all, and it costs the next automated
-contribution its credibility.
+Read [INTAKE.md](INTAKE.md) and [RUNTIME.md](RUNTIME.md). Show repository,
+fork, base, branch intent, verdict, and exact write boundary before confirmation.
 
-Two rules follow, and they pull in the same direction:
+## Status contract
 
-1. **Never overstate validation.** If `fix_confirmed` is `null`, the PR says
-   the change is unverified on hardware. It does not say "tested and working".
-2. **Disclose that an agent wrote it.** Not buried, not omitted. Maintainers are
-   entitled to know what they are reviewing, and many projects now require it.
+Use global banners, full log, heartbeat, and atomic publication/final-report
+artifacts.
 
-"De-AI the writing" means removing the tells — the hedging, the bullet-point
-padding, the throat-clearing. It never means hiding the origin.
+## Phase files
 
----
+- [Preflight](phases/00-preflight.md)
+- [Draft](phases/01-draft.md)
+- [Publish](phases/02-publish.md)
 
-## Pipeline (3 phases)
+## Command
 
-```
-Phase 0: preflight   — completeness, git remote, token scope, CONTRIBUTING
-Phase 1: draft       — PR title, body, risks -> solution-report.v1
-Phase 2: publish     — branch, commit, push, Draft PR   (explicit confirmation)
+```bash
+radeon-issue resume <run-dir> --from-phase publish --publish
 ```
 
----
+## Next skill
 
-## Hard Constraints (non-negotiable)
+Terminal. Return the Draft PR URL or the precise reason publication did not run.
 
-1. **Publishing needs its own confirmation.** Never implied by any other flag.
-2. **Never claim unearned verification.** The PR's validation section must match
-   `validation-report.v1` exactly, `null` included.
-3. **Always disclose AI authorship.** Removing the disclosure is out of scope
-   for style editing.
-4. **Follow the repository's rules.** Read `CONTRIBUTING.md` and the PR
-   template. DCO sign-off where required, real commit format, real checklist.
-5. **Draft, never ready-for-review.** A human promotes it.
-6. **Label a mitigation as a mitigation.** If the change works around the
-   problem, the PR says so in the summary, not in a footnote.
-7. **Never force-push, never touch an existing branch.** New branch only.
+## First-turn rule
 
----
-
-## Modes
-
-- `draft` (default): phases 0-1 — completeness plus PR text, nothing pushed
-- `publish`: phases 0-2 — creates a branch, commits, pushes, opens a Draft PR
-- `patch-only`: phases 0-1, then export a `.patch` file instead of a PR
-
----
-
-## Guided Intake
-
-See [`INTAKE.md`](INTAKE.md).
-
-**Round 1 questions** (all at once, first turn):
-- `Task`: task id and run directory
-- `Run plan`: draft / publish / patch-only
-- `Target`: fork or upstream branch
-- `Disclosure`: which wording the repository expects
-
-Then read [`RUNTIME.md`](RUNTIME.md), run preflight, confirm, execute.
-
----
-
-## Status Contract
-
-- One short kickoff message before Round 1 questions.
-- Print `=== Phase N/2: <name> — STARTING ===` before each phase.
-- Print `=== Phase N/2: <name> — DONE ===` with a one-line metric after each.
-- Print `=== Phase N/2: <name> — FAILED: <reason> ===` on error, then stop.
-- Every phase pipes through `tee` to `{{LOGS_DIR}}/phase_N_<name>.log`.
-- Before any network write, print the exact remote, branch, and base.
-- Update `{{PROGRESS_FILE}}` at the start and end of each phase.
-
----
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| [`INTAKE.md`](INTAKE.md) | Question sets and confirmation block |
-| [`RUNTIME.md`](RUNTIME.md) | Variable map, bootstrap, execution rules |
-| [`phases/00-preflight.md`](phases/00-preflight.md) | Completeness, remote, token, CONTRIBUTING |
-| [`phases/01-draft.md`](phases/01-draft.md) | `report` -> `solution-report.v1` |
-| [`phases/02-publish.md`](phases/02-publish.md) | Branch, commit, push, Draft PR |
-| [`references/PR_STYLE.md`](references/PR_STYLE.md) | Writing a PR a maintainer will accept |
-| `scripts/check_disclosure.py` | Verify the disclosure survived editing |
-| `scripts/gh_env.py` | Engine discovery and preflight (shared) |
-| `scripts/run_state.py` | Run directory and contract state (shared) |
-| `scripts/validate_handoff.py` | Schema validation (shared) |
-| `scripts/summarize.py` | Artifact digests (shared) |
-
----
-
-## Consumes and Produces
-
-- Consumes: `validation-report.v1`
-- Produces: `solution-report.v1`, and optionally a Draft PR
-
----
-
-## Next Skill
-
-None. This is terminal. On success, report the PR URL and hand back to the user
-for review.
-
----
-
-## First-Turn Rule
-
-Do not read any file before sending the first visible reply. Send one short
-kickoff status, then the Round 1 question form.
+Send one kickoff sentence, then render Round 1.

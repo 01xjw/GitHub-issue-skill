@@ -199,7 +199,41 @@ def affected_test_commands(
             if candidate.is_file():
                 selected.append(str(candidate.relative_to(checkout)))
     selected = list(dict.fromkeys(selected))
-    return [["python", "-m", "pytest", "-q", *selected]] if selected else []
+    if not selected:
+        return []
+    if _uses_pytest(checkout, selected):
+        return [["python", "-m", "pytest", "-q", *selected]]
+    return [["python", "-m", "unittest", *selected]]
+
+
+def _uses_pytest(checkout: Path, test_files: Sequence[str]) -> bool:
+    """Detect repository or test-file signals before requiring pytest."""
+    if any(
+        path.is_file()
+        for path in (
+            checkout / "pytest.ini",
+            checkout / "conftest.py",
+            checkout / "tests" / "conftest.py",
+        )
+    ):
+        return True
+
+    for relative in ("pyproject.toml", "setup.cfg", "tox.ini"):
+        path = checkout / relative
+        if path.is_file() and re.search(
+            r"(?im)(?:^|\W)pytest(?:\W|$)",
+            path.read_text(encoding="utf-8", errors="replace"),
+        ):
+            return True
+
+    for relative in test_files:
+        path = checkout / relative
+        content = path.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"(?m)^(?:from\s+pytest\b|import\s+pytest\b)", content):
+            return True
+        if re.search(r"(?m)^def\s+test_[A-Za-z0-9_]*\s*\(", content):
+            return True
+    return False
 
 
 def static_check_commands(

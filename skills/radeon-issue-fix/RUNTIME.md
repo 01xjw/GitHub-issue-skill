@@ -16,8 +16,6 @@ Read after intake and before executing a phase.
 | `FROM_PHASE` | empty | optional rewind point |
 | `STOP_AFTER` | empty | optional thin-skill boundary |
 | `EXECUTE` | `0` | explicit `--execute` only |
-| `BACKEND` | `local` | `local` or `docker` |
-| `DOCKER_IMAGE` | auto-match or explicit | Docker execution |
 | `REPEAT` | `1` | flaky reproduction attempts |
 | `PUBLISH` | `0` | explicit `--publish` only |
 | `TIMEOUT` | `900` | command wall-clock seconds |
@@ -59,8 +57,9 @@ radeon-issue solve "{{REVIEW_RUN}}"
 radeon-issue interactive "{{REPO}}" --issue "{{ISSUE}}"
 ```
 
-Add `--execute --backend local` only after the user accepts host execution risk.
-For isolation use `--execute --backend docker --docker-image <image>`.
+Add `--execute` only after the user accepts host execution risk. The active
+product is local-only; deferred container orchestration is not installed or
+tested.
 
 ## Phase map
 

@@ -18,7 +18,7 @@ Plan summary:
 ```text
 Run: <run-dir>
 Phase: implement
-Backend: local | Docker
+Backend: local
 Tests: not run | execute
 Timeout: <seconds>
 ```

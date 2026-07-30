@@ -55,7 +55,6 @@
 - [OpenCode](https://opencode.ai/) 1.3+：用于 Skill 交互宿主和推荐的角色模型
   后端。**不装也能用**——`radeon-issue` CLI 在 direct API 后端下完全独立运行，
   `doctor` 只在确实使用 OpenCode 后端时才要求它。
-- Docker（隔离执行第三方复现与测试）
 - `rocminfo`、`rocm-smi`（KFD sysfs 不可用时辅助检测）
 
 运行时主体只使用 Python 标准库。
@@ -136,6 +135,61 @@ radeon-issue setup --backend direct
 ```
 
 `setup` 需要交互式终端。CI 或脚本请改用下面的分步配置命令。
+
+## 单文件安全配置（可选）
+
+`inference-skill` 不负责 OpenCode 认证导入：它假设
+`opencode auth login` 已完成，并用 `opencode debug skill` 检查 Skill 是否可发现。
+本项目在此基础上额外提供：
+
+- `opencode auth list`：检查每个隔离角色的认证存储；
+- `opencode models`：列出常规 OpenCode provider/model，并验证已选择模型存在；
+- OpenAI-compatible `/models`：检查 direct API 与可用模型；
+- `gh api user`：确认 GitHub 登录账号；
+- GitHub repository permissions：检查指定仓库的 pull/triage/push/maintain/admin。
+
+如果希望安装时一次导入 Implement API、Validate API 和 GitHub token，可使用本地
+bootstrap JSON。先复制模板到**仓库外**：
+
+```bash
+cp config/bootstrap.example.json ~/.config/radeon-bootstrap.json
+chmod 600 ~/.config/radeon-bootstrap.json
+# 编辑 endpoint/model/family/api_key、GitHub login/token/repositories
+
+./install.sh --config-file ~/.config/radeon-bootstrap.json
+```
+
+也可以安装后单独导入：
+
+```bash
+radeon-issue bootstrap --file ~/.config/radeon-bootstrap.json
+radeon-issue auth-detect --repo owner/repository
+radeon-issue auth-detect --repo owner/repository --json
+```
+
+安全规则：
+
+1. bootstrap 必须为 JSON，schema 为 `radeon-bootstrap.v1`。
+2. 文件必须是 `0600`/`0400` 等无 group/other 权限；否则拒绝读取。
+3. 文件只在原位置读取，`install.sh` 不复制、不打印、不写入 Skill。
+4. 导入后非秘密配置写到 `~/.config/radeon-issue/config.yaml`，API key 写到
+   `secrets.env`（0600），GitHub token 交给 `gh` credential store。
+5. `auth-summary.json` 只保存账号、模型标识和仓库权限，不保存 token/key。
+6. Implement/Validate 的 model、family 必须不同；两个 direct profile 的 endpoint
+   和真实 key 值也必须不同。
+7. 不要提交真实 bootstrap；`.gitignore` 已忽略常见 bootstrap/credentials 文件名。
+
+Bootstrap 的 profile 支持两种 backend：
+
+- `direct`：需要 `endpoint`、`model`、`family`、`api_key`，通过
+  OpenAI-compatible `/models` 检测。
+- `opencode`：需要 `provider/model` 和 `family`；provider 凭据仍由 OpenCode
+  自己管理，必须先在对应隔离目录完成 `radeon-issue configure opencode --role ...`
+  或已有 auth store。项目不会猜测或直接写 OpenCode 的内部 `auth.json` 格式。
+
+GitHub token 应仅授予实际需要的仓库权限。Bootstrap 会验证 `expected_login`，并对
+`github.repositories` 中每个仓库记录当前账号的 pull/triage/push/maintain/admin
+权限；无法访问的仓库会使导入失败，而不是静默继续。
 
 ## 分步配置（进阶）
 
@@ -309,15 +363,11 @@ radeon-issue run owner/repo --days 7 --issue 1234
 本机真实执行：
 
 ```bash
-radeon-issue run owner/repo --execute --backend local
+radeon-issue run owner/repo --execute
 ```
 
-Docker 隔离执行：
-
-```bash
-radeon-issue run owner/repo \
-  --execute --backend docker --docker-image rocm/dev-ubuntu-24.04
-```
+当前正式版本仅支持 local execution。Docker、镜像目录和 Kubernetes 部署方案已
+封存在 `deferred/container-orchestration/`，不参与安装、功能测试或当前验收。
 
 允许最终 Draft PR：
 

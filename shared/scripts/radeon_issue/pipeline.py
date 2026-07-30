@@ -190,7 +190,6 @@ class IssuePipeline:
         command_runner: Runner = subprocess.run,
         execute: bool = False,
         backend: str = "local",
-        docker_image: str | None = None,
         publish: bool = False,
         timeout: int = 900,
         target_arch: str | None = None,
@@ -210,7 +209,6 @@ class IssuePipeline:
         self.command_runner = command_runner
         self.execute = execute
         self.backend = backend
-        self.docker_image = docker_image
         self.publish = publish
         self.timeout = timeout
         self.target_arch = str(
@@ -368,11 +366,11 @@ class IssuePipeline:
         for executable in ("git", "gh"):
             if not shutil.which(executable):
                 raise PipelineError(f"required executable not found: {executable}")
-        if self.backend == "docker" and self.execute:
-            if not shutil.which("docker"):
-                raise PipelineError("docker backend selected but docker is not installed")
-            if not self.docker_image:
-                raise PipelineError("docker backend requires --docker-image")
+        if self.backend != "local":
+            raise PipelineError(
+                "container execution is deferred in the current product; "
+                "use the local backend"
+            )
         require_arch(self.hardware, self.target_arch)
         github_user = self.github.auth_user()
         runtime_registry = render_runtime_registry(
@@ -388,7 +386,7 @@ class IssuePipeline:
             "execute": self.execute,
             "external_tools": {
                 name: shutil.which(name)
-                for name in ("git", "gh", "docker", "rocminfo", "rocm-smi")
+                for name in ("git", "gh", "rocminfo", "rocm-smi")
             },
         }
         env_path = self.state.path / "env_info.json"
@@ -971,51 +969,9 @@ class IssuePipeline:
             if command and Path(command[0]).name in {"python", "python3"}:
                 return [sys.executable, *command[1:]]
             return command
-        if self.backend != "docker":
-            raise PipelineError(f"unsupported backend: {self.backend}")
-        assert self.docker_image
-        args = [
-            "docker",
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--pids-limit",
-            "1024",
-            "--read-only",
-            "--tmpfs",
-            "/tmp:rw,nosuid,nodev",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "--device=/dev/kfd",
-            "--device=/dev/dri",
-            "-v",
-            f"{checkout.resolve()}:/workspace",
-            "-w",
-            "/workspace",
-        ]
-        for gid in self._device_group_ids():
-            args.extend(["--group-add", gid])
-        args.extend([self.docker_image, *command])
-        return args
-
-    @staticmethod
-    def _device_group_ids() -> list[str]:
-        gids: list[str] = []
-        for path in (Path("/dev/kfd"), Path("/dev/dri")):
-            targets = sorted(path.iterdir()) if path.is_dir() else [path]
-            for target in targets:
-                try:
-                    gid = str(target.stat().st_gid)
-                except OSError:
-                    continue
-                if gid not in gids:
-                    gids.append(gid)
-        return gids
+        raise PipelineError(
+            f"backend {self.backend!r} is not active; container execution is deferred"
+        )
 
     # -- phase 5 ---------------------------------------------------------
 

@@ -1,6 +1,6 @@
 # GitHub Agent Skill — 实机验证与缺口闭环清单
 
-> 目的：在真实 GitHub、Registry、AMD GPU、Cursor/OpenCode 和 Draft PR 环境中，
+> 目的：在真实 GitHub、AMD GPU、Cursor/OpenCode 和 Draft PR 环境中，
 > 按场景验证三种模式；发现缺口时用稳定 ID 记录、修复、复跑并保留证据。
 >
 > 本清单整合：
@@ -10,7 +10,7 @@
 > - Three Mode Plan Completion Audit
 > - `github-agent-skill-three-mode-implementation-20260729-092543Z-74e2b1c.md`
 >
-> 最近一次静态基线（2026-07-30）：67/67 unittest、344/344 Skill validator、
+> 最近一次静态基线（2026-07-30）：72/72 unittest、344/344 Skill validator、
 > dry E2E 与 `git diff --check` 通过。它们不能替代本清单中的实机验收。
 
 ---
@@ -24,6 +24,7 @@
 - `[VERIFY]`：代码路径已存在，但必须在真实环境验证。
 - `[IMPROVE]`：不阻断当前三模式，可根据实际结果增强。
 - `[OPTIONAL]`：design-v1 能力或未来产品形态，不属于当前三模式硬验收。
+- `[DEFERRED]`：已封存，不参与当前安装、测试或 Definition of Done。
 - `[N/A]`：该次场景不适用，并写明原因。
 
 ### 1.2 每次实机运行
@@ -114,7 +115,6 @@ Interactive `--execute`，也不应根据 Solve child 结果发布 PR。
 ### REG-004 — 文件与部署语法
 
 - [ ] `bash -n install.sh tests/e2e_dry_run.sh`
-- [ ] 解析 `deploy/k8s/*.yaml`
 - [ ] `git diff --check`
 - [ ] IDE lint 无新增问题。
 
@@ -189,15 +189,13 @@ radeon-issue review --preset rocm --deterministic-only
 - [ ] 父 `solve-batch.v1.json` 每个 child 状态实时原子回写。
 - [ ] 失败 child 可独立 resume，不重跑成功 child。
 
-### SCN-E4 — Docker / Registry / 镜像匹配
+### SCN-E4 — Container / Registry / Kubernetes
 
-- [ ] 按 repo + ROCm + gfx 命中正确目录项。
-- [ ] 未缓存时 pull，已缓存时不重复 pull。
-- [ ] tag 解析并记录实际 digest。
-- [ ] ROCm 版本字段真实参与匹配，不是恒为 `None`。
-- [ ] Docker 容器无网络、drop capabilities、no-new-privileges、PID limit、
-  read-only root、tmpfs、正确 UID/GID 和 GPU group。
-- [ ] 无匹配镜像时明确要求 `--docker-image`，不偷偷回退宿主执行。
+- 状态：`[DEFERRED] [N/A current]`
+- 当前功能测试不执行该场景。
+- 历史 Docker/K8s/image catalog 实现保存在
+  `deferred/container-orchestration/`。
+- 只有产品重新启用容器执行时，才从 deferred 清单恢复并重新做安全设计评审。
 
 ### SCN-E5 — Reproduction outcome
 
@@ -319,8 +317,9 @@ radeon-issue review --preset rocm --deterministic-only
 
 ### E2E-004 — ROCm 版本字段
 
-- 状态：`[OPEN]`
-- 当前镜像匹配读取 `rocm_versions`，gpu requirements 未产出该字段。
+- 状态：`[IMPROVE]`
+- 当前 local execution 仍应记录 Issue 所需 ROCm 与本机 ROCm 的差异；该字段
+  不再用于当前版本的镜像匹配。
 - [ ] 从 Issue/环境提取并规范化 ROCm 版本。
 - [ ] 统一 contract 字段名称。
 - [ ] 版本漂移写入 evidence，不能静默当作精确复现。
@@ -384,6 +383,18 @@ radeon-issue review --preset rocm --deterministic-only
 
 ## 8. 横切工程与 design-v1 增强 Backlog
 
+### CFG-001 — 单文件认证 Bootstrap
+
+- 状态：`[VERIFY]`
+- [ ] Bootstrap 文件权限非 0600/0400 时安装明确拒绝。
+- [ ] `install.sh --config-file` 成功导入 Implement/Validate direct profiles。
+- [ ] OpenCode profile 使用隔离 auth store，并通过 `opencode auth list/models`。
+- [ ] direct API `/models` 能检测配置模型是否存在。
+- [ ] GitHub 实际登录账号等于 `expected_login`。
+- [ ] 指定仓库记录 pull/triage/push/maintain/admin 权限。
+- [ ] config、日志、stdout、auth-summary 均不含 API key/GitHub token。
+- [ ] Bootstrap 原文件未被复制进 Skill 或 run artifacts。
+
 ### X-001 — 统一运行时契约
 
 - 状态：`[OPEN]`
@@ -422,10 +433,11 @@ radeon-issue review --preset rocm --deterministic-only
 
 ### X-006 — Cloud / OneClick / YAML Build
 
-- 状态：`[OPTIONAL]`
-- 当前只支持本地/K8s工作台与 Docker pull/cache。
-- [ ] 根据实机资源决定是否需要 OneClick provisioner、SSH driver、YAML build、
-  pip/conda/ccache 缓存卷。
+- 状态：`[DEFERRED]`
+- Docker、Registry image catalog、Dockerfile、Kubernetes manifests 已移到
+  `deferred/container-orchestration/`。
+- 不参与当前安装、自动测试、实机功能测试或 Definition of Done。
+- [ ] 未来重新启用时先确认资源形态，再决定 OneClick/SSH/K8s/YAML build 和缓存。
 
 ### X-007 — Mode B / 服务化
 
@@ -476,7 +488,7 @@ radeon-issue review --preset rocm --deterministic-only
 - [ ] 第 2 节所有 BLOCKER 关闭。
 - [ ] 第 4 节核心场景至少各成功一次。
 - [ ] 第 3 节自动回归全绿。
-- [ ] 真实 GitHub、Registry、AMD GPU、Canvas、inference evidence、Draft PR
+- [ ] 真实 GitHub、AMD GPU、Canvas、inference evidence、Draft PR
   均有可追溯证据。
 - [ ] 安全审查确认无 token 泄漏、任意命令、越界编辑、无确认发布路径。
 - [ ] 新的工作记录准确列出仍保留的 OPTIONAL/N/A 项。
@@ -500,10 +512,10 @@ radeon-issue review --preset rocm --deterministic-only
 - Mode:
 - Command:
 - Repository / Issue:
-- Host / K8s node:
+- Host:
 - GPU / gfx / count / VRAM:
 - ROCm / driver:
-- Container image tag / digest:
+- Execution backend: local
 - Implement model / family:
 - Validate model / family:
 
@@ -512,7 +524,7 @@ radeon-issue review --preset rocm --deterministic-only
 - [ ] Required config present
 - [ ] Secrets not printed
 - [ ] BLOCKER checks passed
-- [ ] Expected backend/GPU selected
+- [ ] Expected local GPU selected
 
 ## Result
 

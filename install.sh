@@ -17,6 +17,7 @@ SKILL_NAMES=("${PRIMARY_SKILLS[@]}")
 MODE="copy"
 ONLY=""
 CURSOR_PROJECT=""
+BOOTSTRAP_FILE=""
 
 usage() {
   cat <<'EOF'
@@ -27,11 +28,13 @@ Usage:
   ./install.sh --legacy                 Also install six legacy phase skills
   ./install.sh --only gh-locate         Install one skill
   ./install.sh --project /path/to/proj  Install into a project
+  ./install.sh --config-file FILE       Import secure model + GitHub bootstrap
   ./install.sh --link                   Symlink instead of copy (development)
   ./install.sh --uninstall              Remove default skill and CLI
 
 Options:
   --project PATH   Install under PATH/.claude and PATH/.cursor
+  --config-file FILE  Read credentials/config once; never copy the source
   --only NAME      Install a single skill; repeatable
   --legacy         Install the six legacy phase skills as well
   --link           Symlink the skill dir so repo edits take effect immediately
@@ -56,6 +59,9 @@ while [[ $# -gt 0 ]]; do
     --only)
       [[ $# -ge 2 ]] || { echo "Missing value for --only" >&2; exit 1; }
       SELECTED+=("$2"); shift 2 ;;
+    --config-file)
+      [[ $# -ge 2 ]] || { echo "Missing value for --config-file" >&2; exit 1; }
+      BOOTSTRAP_FILE="$2"; shift 2 ;;
     --legacy)
       SKILL_NAMES=("${ALL_SKILLS[@]}"); shift ;;
     --link)      MODE="link"; shift ;;
@@ -271,6 +277,10 @@ echo ""
 
 echo "Checking the standalone CLI..."
 "$CLI_BIN_DIR/radeon-issue" --help >/dev/null
+if [[ -n "$BOOTSTRAP_FILE" ]]; then
+  echo "Importing secure bootstrap configuration..."
+  "$CLI_BIN_DIR/radeon-issue" bootstrap --file "$BOOTSTRAP_FILE"
+fi
 echo ""
 echo "Next:"
 echo "  export PATH=\"$CLI_BIN_DIR:\$PATH\""

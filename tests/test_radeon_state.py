@@ -46,10 +46,10 @@ class RunStateTests(unittest.TestCase):
         same = RunState.create(
             "owner/repo",
             run_dir=self.state.path,
-            config={"execute": True, "backend": "docker"},
+            config={"execute": True, "backend": "local"},
         )
         self.assertTrue(same.config["execute"])
-        self.assertEqual("docker", same.config["backend"])
+        self.assertEqual("local", same.config["backend"])
         self.assertEqual("owner/repo", same.config["repo"])
 
     def test_compatibility_cli_merges_set_and_validates_resolved_artifact(self) -> None:
@@ -80,7 +80,7 @@ class RunStateTests(unittest.TestCase):
                 "--run-dir",
                 str(run_dir),
                 "--set",
-                'backend="docker"',
+                'backend="local"',
             ],
             capture_output=True,
             text=True,
@@ -91,7 +91,7 @@ class RunStateTests(unittest.TestCase):
             (run_dir / "config.redacted.json").read_text(encoding="utf-8")
         )
         self.assertIs(False, config["execute"])
-        self.assertEqual("docker", config["backend"])
+        self.assertEqual("local", config["backend"])
 
         artifact = Path(self.temp.name) / "location.json"
         artifact.write_text(

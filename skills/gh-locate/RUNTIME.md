@@ -6,8 +6,6 @@
 |---|---|---|
 | `RUN_DIR` | required | existing standalone run |
 | `EXECUTE` | `0` | explicit confirmation |
-| `BACKEND` | `local` | `local` or `docker` |
-| `DOCKER_IMAGE` | empty | required for Docker |
 | `TIMEOUT` | `900` | command timeout |
 | `LOGS_DIR` | `{{RUN_DIR}}/logs` | derived |
 | `PROGRESS_FILE` | `{{RUN_DIR}}/progress.json` | derived |
@@ -31,7 +29,7 @@ radeon-issue resume "{{RUN_DIR}}" --from-phase locate --stop-after reproduce
 
 - Clone timeout 1200 seconds; reproduction timeout `{{TIMEOUT}}`.
 - Dry-run unless `--execute` is explicit.
-- Prefer Docker for untrusted commands; API and GitHub secrets are stripped.
+- Current execution is local-only; API and GitHub secrets are stripped.
 - The engine owns full logs, heartbeat, atomic outputs, resume, and rewind.
 
 ## Bundled scripts

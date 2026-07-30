@@ -162,7 +162,7 @@ class InteractiveSessionTests(unittest.TestCase):
 
         armed = session.arm(
             stages=["reproduce", "implement"],
-            backend="docker",
+            backend="local",
             publish=True,
             timeout=900,
         )
@@ -170,7 +170,7 @@ class InteractiveSessionTests(unittest.TestCase):
         self.assertEqual(
             ["reproduce", "implement"], armed["execution_policy"]["stages"]
         )
-        self.assertEqual("docker", armed["execution_policy"]["backend"])
+        self.assertEqual("local", armed["execution_policy"]["backend"])
         self.assertTrue(armed["execution_policy"]["publish"])
         history = armed["history"]
 

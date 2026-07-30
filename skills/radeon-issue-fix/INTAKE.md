@@ -14,8 +14,8 @@ inline and ask everything in one message.
    Execution remains off until the user explicitly approves it.
 4. **Interactive issue** — one required `owner/repo#number` or Issue URL.
    Default to one phase at a time and report-only publication.
-5. **Execution** — for solving modes only: default dry-run; Docker is the
-   preferred isolated backend.
+5. **Execution** — for solving modes only: default dry-run; the current product
+   executes locally after explicit approval.
 6. **Publication** — default report only. A Draft PR is opt-in and still needs
    deterministic validation to confirm the fix.
 7. **Run storage** — default timestamped directory.
@@ -65,7 +65,7 @@ Plan summary:
   Created window:   <days> days
   Local hardware:   not used | detected eligibility | required target
   Selection:        all review rows | explicit record IDs | specified Issue
-  Execution:        none | dry-run | local | Docker <image>
+  Execution:        none | dry-run | local
   Publication:      report only | Draft PR after evidence pass
   Output:           <run-dir>
   Resume command:   radeon-issue resume <run-dir>

@@ -12,7 +12,6 @@ sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 from radeon_issue.cli import build_parser  # noqa: E402
 from radeon_issue.coordinator import EndToEndCoordinator  # noqa: E402
 from radeon_issue.contracts import validate_contract  # noqa: E402
-from radeon_issue.execution import ImageCatalog  # noqa: E402
 from radeon_issue.hardware import LocalHardware, require_arch  # noqa: E402
 from radeon_issue.pipeline import IssuePipeline, PipelineError  # noqa: E402
 from radeon_issue.reviewer import Reviewer, ReviewerPipeline  # noqa: E402
@@ -191,21 +190,6 @@ class ModeTests(unittest.TestCase):
         advisory = read_json(Path(batch["advisories"][0]["advisory_ref"]))
         self.assertEqual("unverified", advisory["evidence_status"])
         self.assertFalse(advisory["patch_allowed"])
-
-    def test_image_catalog_matches_repo_and_arch(self) -> None:
-        image = ImageCatalog.load().match(
-            repo="vllm-project/vllm",
-            gfx="gfx1201",
-            rocm="7.13.0",
-        )
-        self.assertIsNotNone(image)
-        self.assertIn("gfx120", image["image"])
-        self.assertIsNone(
-            ImageCatalog.load().match(
-                repo="vllm-project/vllm",
-                gfx="gfx908",
-            )
-        )
 
     def test_hardware_target_is_parameterized(self) -> None:
         hardware = LocalHardware(("gfx1201",), 4, 32.0, "test")

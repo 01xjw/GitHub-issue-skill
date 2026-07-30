@@ -9,7 +9,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,10 +20,13 @@ from . import __version__
 from .config import (
     PROFILE_NAMES,
     ConfigError,
+    apply_bootstrap_profiles,
+    config_dir,
     configure_opencode_profile,
     configure_profile,
     opencode_environment,
     load_config,
+    load_bootstrap,
     load_secrets,
     prompt_api_key,
     require_configuration,
@@ -38,7 +44,6 @@ from .hardware import detect_local_hardware, require_arch, require_gfx1100
 from .interactive import InteractiveSession
 from .llm import build_clients, build_role_client
 from .coordinator import EndToEndCoordinator
-from .execution import DockerRuntime, ImageCatalog
 from .pipeline import IssuePipeline, Pipeline, PipelineError
 from .repositories import load_presets, resolve_repositories
 from .reviewer import Reviewer, ReviewerPipeline
@@ -85,6 +90,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="reuse an existing role-specific OpenCode auth store",
     )
+
+    bootstrap = subparsers.add_parser(
+        "bootstrap",
+        help="import both model profiles and GitHub credentials from one secure file",
+    )
+    bootstrap.add_argument("--file", type=Path, required=True)
+
+    detect_auth = subparsers.add_parser(
+        "auth-detect",
+        help="detect role API/OpenCode configuration and GitHub permissions",
+    )
+    detect_auth.add_argument("--repo", action="append", default=[], type=validate_repo)
+    detect_auth.add_argument("--json", action="store_true", dest="as_json")
 
     setup_parser = subparsers.add_parser(
         "setup",
@@ -241,12 +259,6 @@ def _execution_arguments(
         default=None if resume_mode else False,
         help="run untrusted repro/test commands (default is dry-run)",
     )
-    parser.add_argument(
-        "--backend",
-        choices=("local", "docker"),
-        default=None if resume_mode else "local",
-    )
-    parser.add_argument("--docker-image")
     parser.add_argument(
         "--validation-evidence",
         type=Path,
@@ -411,6 +423,259 @@ def configure_opencode(args: argparse.Namespace) -> int:
             raise ConfigError("; ".join(errors))
         print("Role isolation: OpenCode provider, model family, and auth stores differ.")
     return 0
+
+
+def _direct_models(
+    endpoint: str,
+    api_key: str,
+    *,
+    timeout: int = 20,
+) -> tuple[str, list[str], str | None]:
+    base = endpoint.rstrip("/")
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")]
+    request = urllib.request.Request(
+        base + "/models",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        return "fail", [], f"HTTP {error.code}"
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+        return "fail", [], type(error).__name__
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, list):
+        return "fail", [], "unsupported /models response"
+    models = [
+        str(item.get("id"))
+        for item in data
+        if isinstance(item, dict) and item.get("id")
+    ]
+    return "ok", models, None
+
+
+def _detect_role_auth(
+    role: str,
+    config: dict[str, Any],
+    secrets: dict[str, str],
+) -> dict[str, Any]:
+    backend = role_backend(config, role)
+    result: dict[str, Any] = {
+        "backend": backend,
+        "model": config.get(f"{role}_model"),
+        "family": config.get(f"{role}_family"),
+        "status": "fail",
+        "models": [],
+        "error": None,
+    }
+    errors = role_errors(config, secrets, role)
+    if errors:
+        result["error"] = "; ".join(errors)
+        return result
+    if backend == "direct":
+        env_name = str(config[f"{role}_api_key_env"])
+        status, models, error = _direct_models(
+            str(config[f"{role}_endpoint"]),
+            secrets[env_name],
+        )
+        result.update(
+            {
+                "status": status,
+                "endpoint": config.get(f"{role}_endpoint"),
+                "models": models[:100],
+                "configured_model_available": (
+                    config.get(f"{role}_model") in models if models else None
+                ),
+                "error": error,
+            }
+        )
+        return result
+    if not shutil.which("opencode"):
+        result["error"] = "opencode is not installed or not on PATH"
+        return result
+    env = opencode_environment(role)
+    auth = subprocess.run(
+        ["opencode", "auth", "list"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    models_result = subprocess.run(
+        ["opencode", "models"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    models = [
+        line.strip()
+        for line in models_result.stdout.splitlines()
+        if "/" in line and not line.lstrip().startswith(("Error", "\x1b"))
+    ]
+    result.update(
+        {
+            "status": (
+                "ok"
+                if auth.returncode == 0
+                and models_result.returncode == 0
+                and str(result["model"]) in models
+                else "fail"
+            ),
+            "auth_configured": auth.returncode == 0,
+            "models": models[:100],
+            "configured_model_available": str(result["model"]) in models,
+            "error": (
+                None
+                if auth.returncode == 0 and models_result.returncode == 0
+                else "opencode auth/models command failed"
+            ),
+        }
+    )
+    return result
+
+
+def detect_auth_report(repositories: list[str] | None = None) -> dict[str, Any]:
+    config = load_config()
+    try:
+        secrets = load_secrets()
+    except ConfigError as error:
+        secrets = {}
+        secret_error = str(error)
+    else:
+        secret_error = None
+    roles = {
+        role: _detect_role_auth(role, config, secrets)
+        for role in PROFILE_NAMES
+    }
+    github: dict[str, Any] = {
+        "status": "fail",
+        "login": None,
+        "repositories": {},
+        "error": None,
+    }
+    client = GitHubCLI()
+    try:
+        github["login"] = client.auth_user()
+        github["status"] = "ok"
+        for repo in repositories or []:
+            try:
+                github["repositories"][repo] = client.repository_permissions(repo)
+            except GitHubError as error:
+                github["repositories"][repo] = {"error": str(error)}
+                github["status"] = "partial"
+    except GitHubError as error:
+        github["error"] = str(error)
+    separation = validate_separation(config, secrets)
+    return {
+        "schema_version": "radeon-auth-detection.v1",
+        "roles": roles,
+        "role_separation": {
+            "status": "ok" if not separation else "fail",
+            "errors": separation,
+        },
+        "github": github,
+        "secret_file_error": secret_error,
+    }
+
+
+def bootstrap_configuration(args: argparse.Namespace) -> int:
+    payload = load_bootstrap(args.file)
+    profile_summary = apply_bootstrap_profiles(payload)
+    github_config = payload["github"]
+    token = str(github_config["token"])
+    process = subprocess.run(
+        ["gh", "auth", "login", "--hostname", "github.com", "--with-token"],
+        input=token + "\n",
+        text=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    token = ""
+    if process.returncode != 0:
+        raise ConfigError("GitHub authentication from bootstrap failed")
+    client = GitHubCLI()
+    login = client.auth_user()
+    expected = str(github_config.get("expected_login") or "").strip()
+    if expected and login.casefold() != expected.casefold():
+        raise ConfigError(
+            f"GitHub authenticated as {login!r}, expected {expected!r}"
+        )
+    permissions: dict[str, Any] = {}
+    for repo in github_config.get("repositories", []):
+        permissions[repo] = client.repository_permissions(repo)
+    detection = detect_auth_report(list(permissions))
+    summary = {
+        "schema_version": "radeon-auth-summary.v1",
+        "configured_at": datetime.now(timezone.utc).isoformat(),
+        "profiles": profile_summary["profiles"],
+        "github": {
+            "login": login,
+            "repositories": permissions,
+        },
+        "detection": detection,
+        "source_file": str(args.file.expanduser().resolve()),
+    }
+    destination = config_dir() / "auth-summary.json"
+    atomic_write_json(destination, summary)
+    print("Bootstrap configuration imported.")
+    print(f"  config:  {profile_summary['config']}")
+    print(f"  secrets: {profile_summary['secrets']} (0600)")
+    print(f"  GitHub:  {login}")
+    print(f"  summary: {destination}")
+    for role, result in detection["roles"].items():
+        print(
+            f"  {role}: {result['status']} "
+            f"({result.get('backend')} · {result.get('model')})"
+        )
+    if any(
+        result["status"] != "ok" for result in detection["roles"].values()
+    ):
+        print(
+            "  warning: one or more model catalog checks failed; "
+            "run `radeon-issue auth-detect --json` for details"
+        )
+    print("The bootstrap source was read in place and was not copied.")
+    return 0
+
+
+def auth_detect(args: argparse.Namespace) -> int:
+    report = detect_auth_report(args.repo)
+    if args.as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print("radeon-issue auth-detect")
+        for role, result in report["roles"].items():
+            print(
+                f"  [{result['status'].upper():7}] {role}: "
+                f"{result.get('backend')} · {result.get('model')}"
+            )
+            if result.get("error"):
+                print(f"             {result['error']}")
+        github = report["github"]
+        print(
+            f"  [{github['status'].upper():7}] GitHub: "
+            f"{github.get('login') or github.get('error')}"
+        )
+        for repo, permissions in github["repositories"].items():
+            print(f"             {repo}: {json.dumps(permissions, sort_keys=True)}")
+        separation = report["role_separation"]
+        print(f"  [{separation['status'].upper():7}] role separation")
+    statuses = [
+        *(value["status"] for value in report["roles"].values()),
+        report["role_separation"]["status"],
+        report["github"]["status"],
+    ]
+    return 0 if all(status == "ok" for status in statuses) else 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -768,17 +1033,10 @@ def execution_warnings(execution: dict[str, Any]) -> list[str]:
     """Plain-language list of the risky actions the current flags allow."""
     warnings: list[str] = []
     if execution.get("execute"):
-        if str(execution.get("backend") or "local") == "docker":
-            image = execution.get("docker_image") or "the selected image"
-            warnings.append(
-                "Run reproduction and test commands taken from the issue inside "
-                f"Docker ({image})."
-            )
-        else:
-            warnings.append(
-                "Run reproduction and test commands taken from the issue directly "
-                "on this host."
-            )
+        warnings.append(
+            "Run reproduction and test commands taken from the issue directly "
+            "on this host."
+        )
     if execution.get("publish"):
         warnings.append(
             "Create a branch and signed-off commit, push it to your GitHub fork, "
@@ -890,7 +1148,6 @@ def _build_pipeline(
         selector=selector,
         execute=bool(execution["execute"]),
         backend=str(execution["backend"]),
-        docker_image=execution.get("docker_image"),
         publish=bool(execution["publish"]),
         timeout=int(execution["timeout"]),
         target_arch=execution.get("target_arch") or state.config.get("target_arch"),
@@ -1004,8 +1261,7 @@ def solve_review(args: argparse.Namespace) -> int:
         raise ConfigError("--publish requires --execute")
     execution = {
         "execute": bool(args.execute),
-        "backend": args.backend,
-        "docker_image": args.docker_image,
+        "backend": "local",
         "publish": bool(args.publish),
         "timeout": args.timeout,
         "repeat": args.repeat,
@@ -1041,25 +1297,6 @@ def solve_review(args: argparse.Namespace) -> int:
         for child_ref in batch["children"]:
             child = RunState.open(Path(child_ref["run_dir"]))
             child_execution = dict(execution)
-            if child_execution["backend"] == "docker" and not child_execution.get(
-                "docker_image"
-            ):
-                requirements = child.data.get("gpu_requirements") or {}
-                match = ImageCatalog.load().match(
-                    repo=str(child.config["repo"]),
-                    gfx=child.config.get("target_arch"),
-                    rocm=(requirements.get("rocm_versions") or [None])[0],
-                )
-                if match is None:
-                    raise ConfigError(
-                        f"no execution image matches {child.config['repo']} "
-                        f"on {child.config.get('target_arch')}; pass --docker-image"
-                    )
-                resolved = DockerRuntime().ensure_image(str(match["image"]))
-                image_path = child.path / "resolved-execution-image.v1.json"
-                atomic_write_json(image_path, resolved)
-                child.record_artifact("execution_image", image_path)
-                child_execution["docker_image"] = resolved["resolved"]
             child.merge_config(child_execution)
             pipeline = _build_pipeline(
                 child,
@@ -1093,8 +1330,7 @@ def start_interactive(args: argparse.Namespace) -> int:
         raise ConfigError("--publish requires --execute")
     execution = {
         "execute": bool(args.execute),
-        "backend": args.backend,
-        "docker_image": args.docker_image,
+        "backend": "local",
         "publish": bool(args.publish),
         "timeout": args.timeout,
         "repeat": args.repeat,
@@ -1156,7 +1392,7 @@ def start_interactive(args: argparse.Namespace) -> int:
             "stages": (
                 ["reproduce", "implement", "validate"] if args.execute else []
             ),
-            "backend": args.backend,
+            "backend": "local",
             "publish": bool(args.publish),
         },
     )
@@ -1173,8 +1409,7 @@ def _interactive_pipeline(state: RunState) -> IssuePipeline:
     stored = state.config
     execution = {
         "execute": bool(stored.get("execute", False)),
-        "backend": stored.get("backend", "local"),
-        "docker_image": stored.get("docker_image"),
+        "backend": "local",
         "publish": bool(stored.get("publish", False)),
         "timeout": int(stored.get("timeout", 900)),
         "repeat": int(stored.get("repeat", 1)),
@@ -1305,8 +1540,7 @@ def run_new(args: argparse.Namespace) -> int:
         raise ConfigError("--days must be at least 1")
     execution = {
         "execute": bool(args.execute),
-        "backend": args.backend,
-        "docker_image": args.docker_image,
+        "backend": "local",
         "publish": bool(args.publish),
         "timeout": args.timeout,
         "validation_evidence": (
@@ -1372,12 +1606,7 @@ def resume(args: argparse.Namespace) -> int:
         )
     execution = {
         "execute": stored.get("execute", False) if args.execute is None else args.execute,
-        "backend": stored.get("backend", "local") if args.backend is None else args.backend,
-        "docker_image": (
-            stored.get("docker_image")
-            if args.docker_image is None
-            else args.docker_image
-        ),
+        "backend": "local",
         "publish": stored.get("publish", False) if args.publish is None else args.publish,
         "timeout": stored.get("timeout", 900) if args.timeout is None else args.timeout,
         "validation_evidence": (
@@ -1413,6 +1642,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.target == "opencode":
                 return configure_opencode(args)
             return configure_github(args)
+        if args.command == "bootstrap":
+            return bootstrap_configuration(args)
+        if args.command == "auth-detect":
+            return auth_detect(args)
         if args.command == "setup":
             return setup(args)
         if args.command == "doctor":

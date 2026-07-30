@@ -1,6 +1,5 @@
-# Test/deployment image for the radeon-issue workflow.
-# Build from the repository root:
-#   docker build -f deploy/Dockerfile -t <registry>/radeon-issue-skill:0.1.0 .
+# ARCHIVED test/deployment image for the radeon-issue workflow.
+# Not built or tested by the active local-only product.
 
 FROM python:3.12-slim
 
@@ -17,9 +16,6 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 
-# The CLI is installed into a fixed location that stays read-only at runtime.
-# Everything mutable is redirected onto the mounted volume below, so the pod can
-# run with readOnlyRootFilesystem: true.
 COPY . /src/github-agent-skill
 RUN cd /src/github-agent-skill \
  && HOME=/opt/radeon ./install.sh \

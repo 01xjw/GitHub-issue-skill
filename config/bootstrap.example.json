@@ -1,0 +1,26 @@
+{
+  "schema_version": "radeon-bootstrap.v1",
+  "profiles": {
+    "implement": {
+      "backend": "direct",
+      "endpoint": "https://implement.example/v1",
+      "model": "coding-model-id",
+      "family": "coding-family",
+      "api_key": "REPLACE_IMPLEMENT_KEY"
+    },
+    "validate": {
+      "backend": "direct",
+      "endpoint": "https://validate.example/v1",
+      "model": "review-model-id",
+      "family": "review-family",
+      "api_key": "REPLACE_VALIDATE_KEY"
+    }
+  },
+  "github": {
+    "expected_login": "your-github-login",
+    "token": "REPLACE_GITHUB_TOKEN",
+    "repositories": [
+      "owner/repository"
+    ]
+  }
+}

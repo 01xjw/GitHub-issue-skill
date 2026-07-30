@@ -7,4 +7,4 @@
 radeon-issue resume <run-dir> --from-phase locate --stop-after reproduce
 ```
 
-真实运行需显式保留或设置 `--execute`，推荐使用 Docker。
+真实运行需显式保留或设置 `--execute`；当前正式版本仅支持 local execution。

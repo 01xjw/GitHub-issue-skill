@@ -1,4 +1,8 @@
-"""Deterministic image matching and local Docker cache management."""
+"""ARCHIVED: deterministic image matching and local Docker cache management.
+
+This file is preserved for future design work and is not imported or tested by
+the active local-only product. The relative import must be adapted if restored.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +11,15 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .github_api import Runner, run_command
+# Archived source originally imported Runner/run_command from the active
+# radeon_issue.github_api module.
+try:
+    from radeon_issue.github_api import Runner, run_command
+except ImportError:  # pragma: no cover - deferred snapshot is not executable
+    Runner = Any  # type: ignore[misc,assignment]
+    run_command = None  # type: ignore[assignment]
 
-CATALOG_PATH = Path(__file__).parent / "data" / "execution-images.json"
+CATALOG_PATH = Path(__file__).with_name("execution-images.json")
 
 
 class ImageCatalog:
@@ -19,10 +29,7 @@ class ImageCatalog:
     @classmethod
     def load(cls, path: Path | None = None) -> "ImageCatalog":
         source = path or CATALOG_PATH
-        try:
-            payload = json.loads(source.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"execution image catalog is invalid: {source}") from error
+        payload = json.loads(source.read_text(encoding="utf-8"))
         if not isinstance(payload, dict) or payload.get("schema_version") != (
             "radeon-execution-images.v1"
         ):
@@ -30,12 +37,7 @@ class ImageCatalog:
         raw = payload.get("images")
         if not isinstance(raw, list):
             raise ValueError("execution image catalog must contain an images list")
-        entries: list[dict[str, Any]] = []
-        for item in raw:
-            if not isinstance(item, dict) or not item.get("image"):
-                raise ValueError("every execution image entry needs an image")
-            entries.append(dict(item))
-        return cls(entries)
+        return cls([dict(item) for item in raw if isinstance(item, dict)])
 
     def match(
         self,
@@ -69,6 +71,8 @@ class DockerRuntime:
         self.runner = runner
 
     def ensure_image(self, image: str, *, timeout: int = 1800) -> dict[str, Any]:
+        if run_command is None:
+            raise RuntimeError("deferred Docker runtime is not wired")
         inspect = run_command(
             ["docker", "image", "inspect", image],
             timeout=60,
@@ -114,6 +118,3 @@ def _series(value: Any) -> tuple[int, int] | None:
     if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
         return None
     return int(parts[0]), int(parts[1])
-
-
-__all__ = ["CATALOG_PATH", "DockerRuntime", "ImageCatalog"]

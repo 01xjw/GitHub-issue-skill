@@ -24,7 +24,7 @@ Guide phases 3 and 4 of `radeon-issue`; do not implement a parallel workflow.
 ## Guided intake
 
 Read [INTAKE.md](INTAKE.md) and [RUNTIME.md](RUNTIME.md). Ask for the run
-directory, dry-run versus execution, local versus Docker, and timeout.
+directory, dry-run versus local execution, and timeout.
 
 ## Status contract
 

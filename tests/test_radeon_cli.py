@@ -183,17 +183,6 @@ class ExecutionConfirmationTests(unittest.TestCase):
         self.assertEqual(1, len(warnings))
         self.assertIn("on this host", warnings[0])
 
-    def test_docker_execution_names_the_image(self) -> None:
-        warnings = execution_warnings(
-            {
-                "execute": True,
-                "backend": "docker",
-                "docker_image": "rocm/dev-ubuntu-24.04",
-                "publish": False,
-            }
-        )
-        self.assertIn("rocm/dev-ubuntu-24.04", warnings[0])
-
     def test_publishing_is_warned_about_separately(self) -> None:
         warnings = execution_warnings(
             {"execute": True, "backend": "local", "publish": True}

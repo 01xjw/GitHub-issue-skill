@@ -88,6 +88,33 @@ class GitHubCLI:
             )
         return result.stdout.strip().splitlines()[-1]
 
+    def repository_permissions(self, repo: str) -> dict[str, bool]:
+        repo = validate_repo(repo)
+        result = self._run(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}",
+                "--jq",
+                "{admin:.permissions.admin,push:.permissions.push,"
+                "maintain:.permissions.maintain,triage:.permissions.triage,"
+                "pull:.permissions.pull}",
+            ],
+            timeout=60,
+        )
+        if result.returncode != 0:
+            raise GitHubError(f"cannot inspect repository permissions for {repo}")
+        try:
+            value = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise GitHubError("repository permission response was not JSON") from error
+        if not isinstance(value, dict):
+            raise GitHubError("repository permission response was not an object")
+        return {
+            name: bool(value.get(name))
+            for name in ("admin", "push", "maintain", "triage", "pull")
+        }
+
     def get_issue(self, repo: str, number: int, *, enrich: bool = True) -> dict:
         repo = validate_repo(repo)
         if number < 1:

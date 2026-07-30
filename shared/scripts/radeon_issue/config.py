@@ -14,6 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 CONFIG_ENV = "RADEON_ISSUE_CONFIG_HOME"
 PROFILE_NAMES = ("implement", "validate")
 BACKENDS = ("direct", "opencode")
+BOOTSTRAP_SCHEMA = "radeon-bootstrap.v1"
 ENV_NAMES = {
     "implement": {
         "endpoint": "RADEON_ISSUE_IMPLEMENT_BASE_URL",
@@ -160,6 +161,136 @@ def save_secrets(values: dict[str, str], path: Path | None = None) -> Path:
     return path
 
 
+def load_bootstrap(path: Path, *, require_secure: bool = True) -> dict[str, Any]:
+    """Read one local bootstrap file containing role and GitHub credentials.
+
+    The source is never copied into the installed Skill. Group/other access is
+    rejected because the file may contain three live credentials.
+    """
+    source = path.expanduser().resolve()
+    if not source.is_file():
+        raise ConfigError(f"bootstrap file does not exist: {source}")
+    permissions = stat.S_IMODE(source.stat().st_mode)
+    if require_secure and permissions & 0o077:
+        raise ConfigError(
+            f"{source} must not be accessible by group/other "
+            f"(currently {permissions:04o}; use chmod 600)"
+        )
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ConfigError("bootstrap file must be valid JSON") from error
+    if not isinstance(payload, dict) or payload.get("schema_version") != BOOTSTRAP_SCHEMA:
+        raise ConfigError(f"bootstrap file must use {BOOTSTRAP_SCHEMA}")
+    profiles = payload.get("profiles")
+    if not isinstance(profiles, dict):
+        raise ConfigError("bootstrap profiles must be an object")
+    missing = set(PROFILE_NAMES) - set(profiles)
+    if missing:
+        raise ConfigError(
+            "bootstrap is missing profile(s): " + ", ".join(sorted(missing))
+        )
+    github = payload.get("github")
+    if not isinstance(github, dict):
+        raise ConfigError("bootstrap github must be an object")
+    if not str(github.get("token") or "").strip():
+        raise ConfigError("bootstrap github.token is required")
+    repositories = github.get("repositories", [])
+    if not isinstance(repositories, list) or any(
+        not isinstance(repo, str) or "/" not in repo for repo in repositories
+    ):
+        raise ConfigError("bootstrap github.repositories must contain owner/name strings")
+    return payload
+
+
+def apply_bootstrap_profiles(
+    payload: dict[str, Any],
+    *,
+    config_file: Path | None = None,
+    secret_file: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically validate and persist both model profiles from bootstrap data."""
+    profiles = payload.get("profiles")
+    if not isinstance(profiles, dict):
+        raise ConfigError("bootstrap profiles must be an object")
+    config = load_config(config_file)
+    secrets = (
+        load_secrets(secret_file)
+        if (secret_file or secrets_path()).is_file()
+        else {}
+    )
+    summary: dict[str, Any] = {}
+    for profile in PROFILE_NAMES:
+        raw = profiles.get(profile)
+        if not isinstance(raw, dict):
+            raise ConfigError(f"bootstrap profile {profile} must be an object")
+        backend = str(raw.get("backend") or "direct").strip()
+        if backend not in BACKENDS:
+            raise ConfigError(f"{profile} backend must be one of {BACKENDS}")
+        model = str(raw.get("model") or "").strip()
+        family = str(raw.get("family") or "").strip()
+        if not model or not family:
+            raise ConfigError(f"{profile} model and family are required")
+        if backend == "direct":
+            endpoint = normalize_endpoint(str(raw.get("endpoint") or ""))
+            api_key = str(raw.get("api_key") or "").strip()
+            if not api_key:
+                raise ConfigError(f"{profile} api_key is required")
+            key_env = ENV_NAMES[profile]["key"]
+            config.update(
+                {
+                    "version": 1,
+                    f"{profile}_backend": "direct",
+                    f"{profile}_endpoint": endpoint,
+                    f"{profile}_model": model,
+                    f"{profile}_family": family,
+                    f"{profile}_api_key_env": key_env,
+                }
+            )
+            secrets[key_env] = api_key
+            summary[profile] = {
+                "backend": "direct",
+                "endpoint": endpoint,
+                "model": model,
+                "family": family,
+            }
+        else:
+            if "/" not in model:
+                raise ConfigError(
+                    f"{profile} OpenCode model must use provider/model format"
+                )
+            _prepare_opencode_storage(profile)
+            config.update(
+                {
+                    "version": 1,
+                    f"{profile}_backend": "opencode",
+                    f"{profile}_model": model,
+                    f"{profile}_family": family,
+                    f"{profile}_opencode_data_home": str(
+                        opencode_data_home(profile)
+                    ),
+                    f"{profile}_opencode_config_home": str(
+                        opencode_config_home(profile)
+                    ),
+                }
+            )
+            summary[profile] = {
+                "backend": "opencode",
+                "model": model,
+                "family": family,
+            }
+    errors = validate_separation(config, secrets)
+    if errors:
+        raise ConfigError("; ".join(errors))
+    saved_config = save_config(config, config_file)
+    saved_secrets = save_secrets(secrets, secret_file)
+    return {
+        "profiles": summary,
+        "config": str(saved_config),
+        "secrets": str(saved_secrets),
+    }
+
+
 def normalize_endpoint(value: str) -> str:
     value = value.strip()
     parts = urlsplit(value)
@@ -216,6 +347,31 @@ def configure_profile(
     return saved_config, saved_secrets
 
 
+def _prepare_opencode_storage(profile: str) -> None:
+    data_home = opencode_data_home(profile)
+    config_home = opencode_config_home(profile)
+    data_home.mkdir(parents=True, exist_ok=True)
+    (config_home / "opencode").mkdir(parents=True, exist_ok=True)
+    data_home.chmod(0o700)
+    config_home.chmod(0o700)
+    role_config = {
+        "$schema": "https://opencode.ai/config.json",
+        "permission": {
+            "bash": "deny",
+            "edit": "deny",
+            "write": "deny",
+            "read": "deny",
+            "skill": "deny",
+            "question": "deny",
+        },
+    }
+    _atomic_write(
+        config_home / "opencode" / "opencode.json",
+        json.dumps(role_config, ensure_ascii=False, indent=2) + "\n",
+        0o600,
+    )
+
+
 def configure_opencode_profile(
     profile: str,
     *,
@@ -242,31 +398,7 @@ def configure_opencode_profile(
             f"{profile}_opencode_config_home": str(opencode_config_home(profile)),
         }
     )
-    data_home = opencode_data_home(profile)
-    config_home = opencode_config_home(profile)
-    data_home.mkdir(parents=True, exist_ok=True)
-    (config_home / "opencode").mkdir(parents=True, exist_ok=True)
-    data_home.chmod(0o700)
-    config_home.chmod(0o700)
-    # Internal role calls receive all required evidence in the prompt. Deny
-    # tools so the reviewer cannot mutate code and the implement role cannot
-    # bypass the workflow's structured-edit gate.
-    role_config = {
-        "$schema": "https://opencode.ai/config.json",
-        "permission": {
-            "bash": "deny",
-            "edit": "deny",
-            "write": "deny",
-            "read": "deny",
-            "skill": "deny",
-            "question": "deny",
-        },
-    }
-    _atomic_write(
-        config_home / "opencode" / "opencode.json",
-        json.dumps(role_config, ensure_ascii=False, indent=2) + "\n",
-        0o600,
-    )
+    _prepare_opencode_storage(profile)
     if all(str(config.get(f"{name}_model", "")).strip() for name in PROFILE_NAMES):
         errors = validate_separation(config, load_secrets())
         if errors:

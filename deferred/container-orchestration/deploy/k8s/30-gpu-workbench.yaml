@@ -1,0 +1,47 @@
+# ARCHIVED real-GPU workbench. Not part of current deployment or tests.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radeon-issue-gpu
+  namespace: radeon-issue
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: radeon-issue, role: gpu}
+  template:
+    metadata:
+      labels: {app: radeon-issue, role: gpu}
+    spec:
+      serviceAccountName: radeon-issue-runner
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        supplementalGroups: [44, 110]
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: gpu
+          image: REGISTRY/radeon-issue-skill:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          env:
+            - {name: HOME, value: /work/home}
+            - {name: TMPDIR, value: /tmp}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: "4", memory: 16Gi, amd.com/gpu: "1"}
+            limits: {cpu: "8", memory: 32Gi, amd.com/gpu: "1"}
+      volumes:
+        - name: work
+          persistentVolumeClaim: {claimName: radeon-issue-work}
+        - name: tmp
+          emptyDir: {}

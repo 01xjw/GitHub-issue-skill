@@ -6,7 +6,7 @@
 |---|---|---|
 | `RUN_DIR` | required | existing standalone run |
 | `EXECUTE` | stored run value | explicit user choice |
-| `BACKEND` | `local` | `local` or `docker` |
+| `BACKEND` | `local` | current active backend |
 | `TIMEOUT` | `900` | test timeout |
 | `LOGS_DIR` | `{{RUN_DIR}}/logs` | derived |
 | `PROGRESS_FILE` | `{{RUN_DIR}}/progress.json` | derived |

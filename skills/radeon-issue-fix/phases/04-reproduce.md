@@ -15,8 +15,8 @@ radeon-issue resume "{{RUN_DIR}}" --from-phase reproduce --stop-after reproduce
 ```
 
 Dry-run writes the plan as `not_run`. Local execution strips API/GitHub secrets
-from the child environment. Docker execution requires an explicit image and
-passes `/dev/kfd` and `/dev/dri`. Shell operators from Issue text are rejected.
+from the child environment. Shell operators and non-allowlisted executables are
+rejected. Container execution is deferred and not part of current validation.
 The phase log uses STARTING/DONE/FAILED banners and 30-second heartbeat.
 
 ## Outputs

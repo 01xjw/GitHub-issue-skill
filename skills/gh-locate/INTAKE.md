@@ -2,8 +2,7 @@
 
 ## Round 1
 
-Ask together: existing run directory, dry-run or execution, local or Docker
-backend, Docker image when applicable, and timeout.
+Ask together: existing run directory, dry-run or local execution, and timeout.
 
 Status 1/1: `Preparing Locate and Reproduce in the standalone run.`
 
@@ -17,7 +16,7 @@ Plan summary:
 ```text
 Run: <run-dir>
 Phases: locate → reproduce
-Execution: dry-run | local | Docker <image>
+Execution: dry-run | local
 Timeout: <seconds>
 ```
 

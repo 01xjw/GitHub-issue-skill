@@ -10,6 +10,17 @@ export PATH="$HOME/.local/bin:$PATH"
 radeon-issue setup
 ```
 
+使用安全单文件一次配置两套模型与 GitHub：
+
+```bash
+cp config/bootstrap.example.json ~/.config/radeon-bootstrap.json
+chmod 600 ~/.config/radeon-bootstrap.json
+./install.sh --config-file ~/.config/radeon-bootstrap.json
+radeon-issue auth-detect --repo owner/repository
+```
+
+Bootstrap 不会被复制进 Skill；详细格式与安全约束见 README。
+
 三个模式：
 
 ```bash

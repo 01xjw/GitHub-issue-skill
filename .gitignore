@@ -3,6 +3,10 @@ __pycache__/
 .pytest_cache/
 .venv/
 .env
+bootstrap.json
+bootstrap.local.json
+*.bootstrap.json
+*.credentials.json
 
 # Run directories produced by the skills.
 gh_fix_*/

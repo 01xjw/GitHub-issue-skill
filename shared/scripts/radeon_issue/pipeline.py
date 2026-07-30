@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shlex
@@ -22,25 +23,36 @@ from .config import (
 )
 from .github_api import GitHubCLI, GitHubError, Runner, run_command
 from .hardware import (
+    TARGET_GFX,
     LocalHardware,
     classify_issue,
     detect_local_hardware,
     gate_issues,
-    require_gfx1100,
+    require_arch,
     write_gate_outputs,
 )
+from .gpu_requirements import classify_gpu_requirements
 from .llm import RoleClient
 from .patching import (
     PatchError,
+    affected_test_commands,
     apply_edits,
     git_diff,
+    incremental_build_commands,
     normalize_test_commands,
     rollback,
     run_tests,
+    static_check_commands,
     test_integrity_findings,
     write_test_report,
 )
 from .state import PHASE_NAMES, RunState, atomic_write_json, read_json, utc_now
+from .validation import (
+    ValidationAdapter,
+    requires_specialized_validation,
+    tolerance_for,
+    validate_specialized_evidence,
+)
 
 SOURCE_SUFFIXES = {
     ".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",
@@ -60,6 +72,11 @@ SAFE_REPRO_BINARIES = {
     "python", "python3", "pytest", "cmake", "ninja", "make", "cargo", "ctest",
 }
 SHELL_OPERATOR_RE = re.compile(r"(?:&&|\|\||[|;<>&`])")
+FALLBACK_PHASE = {
+    "reproduce": "locate",
+    "implement": "plan",
+    "validate": "plan",
+}
 
 
 class PipelineError(RuntimeError):
@@ -158,7 +175,7 @@ def heartbeat(log: PhaseLog, phase: str, interval: int = 30) -> Iterator[None]:
         thread.join(timeout=1)
 
 
-class Pipeline:
+class IssuePipeline:
     def __init__(
         self,
         state: RunState,
@@ -176,6 +193,11 @@ class Pipeline:
         docker_image: str | None = None,
         publish: bool = False,
         timeout: int = 900,
+        target_arch: str | None = None,
+        repeat: int = 1,
+        validation_adapter: ValidationAdapter | None = None,
+        max_retries: int = 3,
+        auto_retry: bool | None = None,
     ) -> None:
         self.state = state
         self.config = config
@@ -191,6 +213,13 @@ class Pipeline:
         self.docker_image = docker_image
         self.publish = publish
         self.timeout = timeout
+        self.target_arch = str(
+            target_arch or state.config.get("target_arch") or TARGET_GFX
+        ).casefold()
+        self.repeat = max(1, int(repeat))
+        self.validation_adapter = validation_adapter
+        self.max_retries = max(0, int(max_retries))
+        self.auto_retry = self.execute if auto_retry is None else bool(auto_retry)
         self._hardware: LocalHardware | None = None
 
     @staticmethod
@@ -218,27 +247,102 @@ class Pipeline:
         start = self.state.next_phase(from_phase)
         if start is None:
             return self.state
-        if stop_after and stop_after not in PHASE_NAMES:
+        phase_names = self.state.phase_names
+        if stop_after and stop_after not in phase_names:
             raise ValueError(f"unknown --stop-after phase: {stop_after}")
-        for phase in PHASE_NAMES[PHASE_NAMES.index(start) :]:
-            self._run_phase(phase)
+        index = phase_names.index(start)
+        retries = dict(self.state.data.get("retry_counts") or {})
+        while index < len(phase_names):
+            phase = phase_names[index]
+            try:
+                self._run_phase(phase)
+            except Exception as error:
+                target = FALLBACK_PHASE.get(phase)
+                if not self.auto_retry or target is None:
+                    raise
+                index = self._retry_or_escalate(
+                    phase, target, str(error), retries, phase_names
+                )
+                continue
+            post_failure = self._post_phase_retry(phase)
+            if post_failure is not None and self.auto_retry:
+                target, reason = post_failure
+                index = self._retry_or_escalate(
+                    phase, target, reason, retries, phase_names
+                )
+                continue
             if phase == stop_after:
                 break
+            index += 1
         return self.state
 
+    def _post_phase_retry(self, phase: str) -> tuple[str, str] | None:
+        result = read_json(self.state.phase_dir(phase) / "result.json", {})
+        metrics = result.get("metrics") or {}
+        if phase == "reproduce" and metrics.get("status") in {
+            "not_reproduced_env",
+            "error",
+        }:
+            return "locate", f"reproduction status={metrics.get('status')}"
+        if phase == "validate" and metrics.get("fix_confirmed") is False:
+            return "plan", "validation did not confirm the fix"
+        return None
+
+    def _retry_or_escalate(
+        self,
+        phase: str,
+        target: str,
+        reason: str,
+        retries: dict[str, Any],
+        phase_names: tuple[str, ...],
+    ) -> int:
+        count = int(retries.get(phase, 0)) + 1
+        retries[phase] = count
+        self.state.set_value("retry_counts", retries)
+        if count > self.max_retries:
+            payload = {
+                "schema_version": "radeon-escalation.v1",
+                "created_at": utc_now(),
+                "phase": phase,
+                "attempts": count,
+                "max_retries": self.max_retries,
+                "reason": reason,
+                "human_action_required": True,
+                "next_actions": [
+                    f"inspect {self.state.phase_dir(phase) / 'result.json'}",
+                    f"review {self.state.path / 'attempt-history.json'}",
+                    f"resume from {target} after correcting evidence or constraints",
+                ],
+            }
+            path = self.state.path / "escalation.v1.json"
+            _write_json(path, payload)
+            self.state.record_artifact("escalation", path)
+            raise PipelineError(
+                f"{phase} exceeded max_retries={self.max_retries}; "
+                "structured escalation was written"
+            )
+        self.state.rewind(target)
+        return phase_names.index(target)
+
     def _run_phase(self, phase: str) -> None:
-        index = PHASE_NAMES.index(phase)
+        phase_names = self.state.phase_names
+        index = phase_names.index(phase)
         method = getattr(self, f"phase_{phase}")
         self.state.phase_start(phase)
         started = time.monotonic()
         with PhaseLog(self.state.log_path(phase), self.secrets) as log:
-            log.write(f"=== Phase {index}/8: {phase} — STARTING ===")
+            log.write(
+                f"=== Phase {index}/{len(phase_names) - 1}: {phase} — STARTING ==="
+            )
             try:
                 with heartbeat(log, phase):
                     outputs, metrics = method(log)
             except Exception as error:
                 safe_error = redact_text(str(error), self.secrets)
-                log.write(f"=== Phase {index}/8: {phase} — FAILED: {safe_error} ===")
+                log.write(
+                    f"=== Phase {index}/{len(phase_names) - 1}: "
+                    f"{phase} — FAILED: {safe_error} ==="
+                )
                 self.state.phase_finish(
                     phase,
                     status="failed",
@@ -251,7 +355,7 @@ class Pipeline:
                 "elapsed_s": round(time.monotonic() - started, 3),
             }
             log.write(
-                f"=== Phase {index}/8: {phase} — DONE "
+                f"=== Phase {index}/{len(phase_names) - 1}: {phase} — DONE "
                 f"{json.dumps(metrics, ensure_ascii=False)} ==="
             )
             self.state.phase_finish(
@@ -269,7 +373,7 @@ class Pipeline:
                 raise PipelineError("docker backend selected but docker is not installed")
             if not self.docker_image:
                 raise PipelineError("docker backend requires --docker-image")
-        require_gfx1100(self.hardware)
+        require_arch(self.hardware, self.target_arch)
         github_user = self.github.auth_user()
         runtime_registry = render_runtime_registry(
             self.config, self.state.path / "agents.runtime.yaml"
@@ -278,6 +382,7 @@ class Pipeline:
             "schema_version": "radeon-env.v1",
             "captured_at": utc_now(),
             "hardware": self.hardware.to_dict(),
+            "target_architecture": self.target_arch,
             "github_user": github_user,
             "backend": self.backend,
             "execute": self.execute,
@@ -292,12 +397,12 @@ class Pipeline:
         self.state.record_artifact("env_info", env_path)
         self.state.record_artifact("agent_registry", runtime_registry)
         log.write(
-            f"RX 7900 gate passed: gfx1100, GPUs={self.hardware.gpu_count}, "
+            f"Hardware gate passed: {self.target_arch}, GPUs={self.hardware.gpu_count}, "
             f"VRAM={self.hardware.vram_gb or 'unknown'} GiB"
         )
         return (
             {"env_info": str(env_path), "agents": str(runtime_registry)},
-            {"github_user": github_user, "gpu_arch": "gfx1100"},
+            {"github_user": github_user, "gpu_arch": self.target_arch},
         )
 
     # -- phase 1 ---------------------------------------------------------
@@ -325,12 +430,46 @@ class Pipeline:
 
     def phase_screen(self, log: PhaseLog) -> tuple[dict[str, Any], dict[str, Any]]:
         issues = _read_jsonl(_artifact(self.state, "phases/01-scan/issues.jsonl"))
-        records = gate_issues(issues, self.hardware)
+        enriched_issues: list[dict[str, Any]] = []
+        requirement_rows: list[dict[str, Any]] = []
+        for issue in issues:
+            value = dict(issue)
+            requirements = classify_gpu_requirements(value, self.hardware)
+            score = dict(value.get("score") or {})
+            score["gpu_requirements"] = requirements
+            value["score"] = score
+            enriched_issues.append(value)
+            requirement_rows.append(
+                {
+                    "repo": value.get("repo"),
+                    "number": value.get("number"),
+                    "gpu_requirements": requirements,
+                }
+            )
+        issues = enriched_issues
+        records = gate_issues(
+            issues, self.hardware, target_arch=self.target_arch
+        )
         phase_dir = self.state.phase_dir("screen")
+        requirements_path = phase_dir / "gpu-requirements.v1.json"
+        _write_json(
+            requirements_path,
+            {
+                "schema_version": "gpu-requirements.v1",
+                "target_architecture": self.target_arch,
+                "local_hardware": self.hardware.to_dict(),
+                "records": requirement_rows,
+            },
+        )
         gate_path = phase_dir / "hardware-gate.json"
         report_path = phase_dir / "report.md"
         write_gate_outputs(
-            records, self.hardware, gate_path, report_path, stage="screen"
+            records,
+            self.hardware,
+            gate_path,
+            report_path,
+            stage="screen",
+            target_arch=self.target_arch,
         )
         candidates = [
             record for record in records if record["decision"]["accepted"]
@@ -345,7 +484,9 @@ class Pipeline:
             },
         )
         if not candidates:
-            raise PipelineError("RX 7900 gate rejected every issue in the scan window")
+            raise PipelineError(
+                f"{self.target_arch} gate rejected every issue in the scan window"
+            )
 
         requested = self.state.config.get("issue_number")
         if requested is not None:
@@ -356,7 +497,8 @@ class Pipeline:
             ]
             if not matching:
                 raise PipelineError(
-                    f"issue #{requested} is absent or rejected by the RX 7900 gate"
+                    f"issue #{requested} is absent or rejected by the "
+                    f"{self.target_arch} gate"
                 )
             selected = matching[0]
         else:
@@ -369,6 +511,7 @@ class Pipeline:
         )
         self.state.merge_config({"task_id": task_id, "issue_number": selected["number"]})
         self.state.record_artifact("hardware_gate", gate_path)
+        self.state.record_artifact("gpu_requirements", requirements_path)
         self.state.record_artifact("candidates", candidates_path)
         log.write(
             f"Selected #{selected['number']} "
@@ -379,6 +522,7 @@ class Pipeline:
             {
                 "candidates": str(candidates_path),
                 "hardware_gate": str(gate_path),
+                "gpu_requirements": str(requirements_path),
                 "report": str(report_path),
             },
             {**summary, "selected": selected["number"]},
@@ -390,7 +534,9 @@ class Pipeline:
         issue = self.state.data.get("selected_issue")
         if not isinstance(issue, dict):
             raise PipelineError("selected issue is missing; resume from screen")
-        decision = classify_issue(issue, self.hardware)
+        decision = classify_issue(
+            issue, self.hardware, target_arch=self.target_arch
+        )
         phase_dir = self.state.phase_dir("locate")
         locate_gate = [
             {
@@ -407,6 +553,7 @@ class Pipeline:
             gate_path,
             phase_dir / "hardware-gate-report.md",
             stage="locate",
+            target_arch=self.target_arch,
         )
         if not decision.accepted:
             raise PipelineError(
@@ -432,6 +579,7 @@ class Pipeline:
             "hardware_gate": decision.to_dict(),
             "checkout": str(checkout),
             "candidates": candidates,
+            "project_profile": self._project_profile(checkout),
             "created_at": utc_now(),
         }
         path = phase_dir / "location-plan.v1.json"
@@ -448,6 +596,13 @@ class Pipeline:
         self, checkout: Path, issue: dict[str, Any], limit: int = 30
     ) -> list[dict[str, Any]]:
         text = f"{issue.get('title', '')}\n{issue.get('body', '')}"
+        interactive = self.state.data.get("interactive_input") or {}
+        supplements = (
+            interactive.get("supplements")
+            if isinstance(interactive, dict)
+            and isinstance(interactive.get("supplements"), dict)
+            else {}
+        )
         path_hints = set(
             match.replace("\\", "/")
             for match in re.findall(
@@ -456,12 +611,32 @@ class Pipeline:
                 re.I,
             )
         )
+        path_hints.update(
+            str(value)
+            for value in supplements.get("priority_paths", [])
+            if str(value)
+        )
         symbols = set(re.findall(r"`([A-Za-z_][A-Za-z0-9_.:]{2,80})`", text))
+        symbols.update(
+            str(value) for value in supplements.get("symbols", []) if str(value)
+        )
+        symbols.update(
+            re.findall(
+                r"(?:File\s+[\"'][^\"']+[\"'],\s+line\s+\d+,\s+in\s+|"
+                r"(?:at|in)\s+)([A-Za-z_][A-Za-z0-9_.:]{2,100})",
+                text,
+            )
+        )
         words = {
             word.casefold()
             for word in re.findall(r"[A-Za-z_][A-Za-z0-9_]{3,40}", text)
             if word.casefold() not in STOP_WORDS
         }
+        words.update(
+            str(value).casefold()
+            for value in supplements.get("keywords", [])
+            if str(value)
+        )
         scored: list[dict[str, Any]] = []
         visited = 0
         for path in checkout.rglob("*"):
@@ -485,6 +660,26 @@ class Pipeline:
             lowered_content = content.casefold()
             score = 0
             evidence: list[str] = []
+            if relative.startswith(("csrc/", "src/amd/", "rocm/", "hip/")):
+                score += 4
+                evidence.append("ROCm/backend source path")
+            if path.suffix.casefold() in {".cu", ".cuh", ".hip"}:
+                score += 3
+                evidence.append("GPU kernel source")
+            macros = [
+                marker
+                for marker in (
+                    "__HIP_PLATFORM_AMD__",
+                    "USE_ROCM",
+                    "ROCM_VERSION",
+                    "torch.ops",
+                    "PYBIND11_MODULE",
+                )
+                if marker.casefold() in lowered_content
+            ]
+            if macros:
+                score += 4 * len(macros)
+                evidence.append("ROCm/binding markers: " + ", ".join(macros))
             for hint in path_hints:
                 if hint.casefold() in lowered_path:
                     score += 20
@@ -509,6 +704,46 @@ class Pipeline:
         scored.sort(key=lambda value: (-int(value["score"]), str(value["path"])))
         return scored[:limit]
 
+    @staticmethod
+    def _project_profile(checkout: Path) -> dict[str, Any]:
+        build_tools: list[str] = []
+        if (checkout / "pyproject.toml").is_file():
+            build_tools.append("pyproject")
+        if (checkout / "setup.py").is_file():
+            build_tools.append("setuptools")
+        if (checkout / "CMakeLists.txt").is_file():
+            build_tools.append("cmake")
+        if (checkout / "meson.build").is_file():
+            build_tools.append("meson")
+        native = any(
+            path.suffix.casefold()
+            in {".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".hip"}
+            for path in checkout.rglob("*")
+            if path.is_file() and not any(part in SKIP_DIRS for part in path.parts)
+        )
+        has_python = (checkout / "pyproject.toml").is_file() or any(
+            checkout.glob("*.py")
+        )
+        if native and has_python:
+            project_type = "python_native_extension"
+        elif native:
+            project_type = "native"
+        elif has_python:
+            project_type = "python"
+        else:
+            project_type = "unknown"
+        return {
+            "project_type": project_type,
+            "build_tools": build_tools,
+            "has_native_sources": native,
+            "has_gpu_sources": any(
+                path.suffix.casefold() in {".cu", ".cuh", ".hip"}
+                for path in checkout.rglob("*")
+                if path.is_file()
+                and not any(part in SKIP_DIRS for part in path.parts)
+            ),
+        }
+
     # -- phase 4 ---------------------------------------------------------
 
     def phase_reproduce(self, log: PhaseLog) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -516,8 +751,20 @@ class Pipeline:
         checkout = Path(str(self.state.data.get("checkout", "")))
         if not checkout.is_dir():
             raise PipelineError("checkout is missing; resume from locate")
-        commands = self._extract_repro_commands(str(issue.get("body", "")))
-        command_source = "issue"
+        interactive = self.state.data.get("interactive_input") or {}
+        supplements = (
+            interactive.get("supplements")
+            if isinstance(interactive, dict)
+            and isinstance(interactive.get("supplements"), dict)
+            else {}
+        )
+        supplied_commands = supplements.get("commands")
+        commands = (
+            normalize_test_commands(supplied_commands)
+            if supplied_commands is not None
+            else self._extract_repro_commands(str(issue.get("body", "")))
+        )
+        command_source = "user_supplement" if supplied_commands is not None else "issue"
         if not commands:
             commands = self._generate_repro_commands(issue)
             command_source = "implement_api"
@@ -583,7 +830,7 @@ class Pipeline:
         )
         response = self.implement_client.call_json(
             system=(
-                "Create a minimal baseline reproduction for this RX 7900/gfx1100 "
+                f"Create a minimal baseline reproduction for this {self.target_arch} "
                 "issue. For a bug, reproduce the reported failure. For a feature "
                 "gap/new feature, assert the expected behavior so the baseline "
                 "fails because the capability is absent. Return JSON only: "
@@ -660,25 +907,63 @@ class Pipeline:
                 "reason": "no safe command extracted from issue",
                 "results": [],
             }
-        prepared = [
-            self._backend_command(command, checkout)
-            for command in commands
-        ]
+        prepared = [self._backend_command(command, checkout) for command in commands]
         execution_env = _sanitized_execution_env(self.config)
         execution_env["PYTHONPYCACHEPREFIX"] = str(logs_dir / "pycache")
-        results = run_tests(
-            checkout,
-            prepared,
-            logs_dir,
-            timeout=self.timeout,
-            env=execution_env,
-            runner=self.command_runner,
-        )
-        reproduced = any(not result.passed for result in results)
+        runs: list[dict[str, Any]] = []
+        flattened: list[dict[str, Any]] = []
+        reproduced_runs = 0
+        environment_failures = 0
+        infrastructure_failures = 0
+        for index in range(self.repeat):
+            run_dir = logs_dir / f"run-{index + 1:02d}"
+            results = run_tests(
+                checkout,
+                prepared,
+                run_dir,
+                timeout=self.timeout,
+                env=execution_env,
+                runner=self.command_runner,
+            )
+            rendered = [result.to_dict() for result in results]
+            flattened.extend(rendered)
+            returncodes = [result.returncode for result in results]
+            environment_failed = any(code == 90 for code in returncodes)
+            infrastructure_failed = any(code == 124 for code in returncodes)
+            reproduced = any(
+                code not in {0, 90, 124} for code in returncodes
+            )
+            reproduced_runs += int(reproduced)
+            environment_failures += int(environment_failed)
+            infrastructure_failures += int(infrastructure_failed)
+            runs.append(
+                {
+                    "run": index + 1,
+                    "reproduced": reproduced,
+                    "environment_failed": environment_failed,
+                    "infrastructure_failed": infrastructure_failed,
+                    "results": rendered,
+                }
+            )
+        if environment_failures:
+            status = "not_reproduced_env"
+            reason = "reproduction precondition was not satisfied"
+        elif infrastructure_failures:
+            status = "error"
+            reason = "reproduction command timed out or infrastructure failed"
+        elif reproduced_runs:
+            status = "reproduced"
+            reason = f"failure reproduced in {reproduced_runs}/{self.repeat} runs"
+        else:
+            status = "not_reproduced"
+            reason = "all commands passed in every run"
         return {
-            "status": "reproduced" if reproduced else "not_reproduced",
-            "reason": "at least one command failed" if reproduced else "all commands passed",
-            "results": [result.to_dict() for result in results],
+            "status": status,
+            "reason": reason,
+            "repeat": self.repeat,
+            "repro_rate": round(reproduced_runs / self.repeat, 3),
+            "results": flattened,
+            "runs": runs,
         }
 
     def _backend_command(self, command: list[str], checkout: Path) -> list[str]:
@@ -689,19 +974,48 @@ class Pipeline:
         if self.backend != "docker":
             raise PipelineError(f"unsupported backend: {self.backend}")
         assert self.docker_image
-        return [
+        args = [
             "docker",
             "run",
             "--rm",
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--pids-limit",
+            "1024",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
             "--device=/dev/kfd",
             "--device=/dev/dri",
             "-v",
             f"{checkout.resolve()}:/workspace",
             "-w",
             "/workspace",
-            self.docker_image,
-            *command,
         ]
+        for gid in self._device_group_ids():
+            args.extend(["--group-add", gid])
+        args.extend([self.docker_image, *command])
+        return args
+
+    @staticmethod
+    def _device_group_ids() -> list[str]:
+        gids: list[str] = []
+        for path in (Path("/dev/kfd"), Path("/dev/dri")):
+            targets = sorted(path.iterdir()) if path.is_dir() else [path]
+            for target in targets:
+                try:
+                    gid = str(target.stat().st_gid)
+                except OSError:
+                    continue
+                if gid not in gids:
+                    gids.append(gid)
+        return gids
 
     # -- phase 5 ---------------------------------------------------------
 
@@ -720,7 +1034,8 @@ class Pipeline:
         )
         if reproduction_status != "reproduced":
             raise PipelineError(
-                "Plan is blocked until the issue is reproduced on the RX 7900 "
+                f"Plan is blocked until the issue is reproduced on the "
+                f"{self.target_arch} "
                 f"baseline (current status={reproduction_status or 'missing'}). "
                 "This gate applies to every difficulty level; re-run reproduce "
                 "with --execute and a working baseline command."
@@ -730,16 +1045,32 @@ class Pipeline:
                 "issue": issue,
                 "location": location,
                 "reproduction": reproduction,
+                "review_record": self.state.data.get("review_record"),
+                "interactive_constraints": (
+                    (self.state.data.get("interactive_input") or {}).get(
+                        "supplements", {}
+                    )
+                ),
+                "previous_attempts": (
+                    read_json(self.state.path / "attempt-history.json", {})
+                    .get("attempts", [])
+                )[-5:],
             },
             ensure_ascii=False,
         )
+        porting = self._knowledge("rocm-porting.md")
         plan = self.implement_client.call_json(
             system=(
-                "You are the planning half of an RX 7900 Linux bug-fix agent. "
+                f"You are the planning half of a ROCm/{self.target_arch} Linux "
+                "bug-fix agent. "
                 "Return one JSON object with root_cause, approaches (array), "
                 "selected_approach, target_files (array), risks (array), and "
                 "validation (array). Plan only; do not emit edits. Ground every "
-                "target file in the supplied location evidence."
+                "target file in the supplied location evidence. Every approach "
+                "must distinguish root_cause_fix from mitigation and state risk "
+                "and estimated change size. For backend parity, use nv_reference "
+                "only as a behavioral reference and preserve ROCm semantics.\n\n"
+                f"ROCm porting checklist:\n{porting[:8000]}"
             ),
             user=prompt,
             temperature=0.2,
@@ -753,6 +1084,7 @@ class Pipeline:
         payload = {
             "schema_version": "radeon-implementation-plan.v1",
             "task_id": self.state.config.get("task_id"),
+            "evidence_status": "verified_baseline",
             "created_at": utc_now(),
             **plan,
         }
@@ -779,6 +1111,11 @@ class Pipeline:
         location = read_json(
             _artifact(self.state, "phases/03-locate/location-plan.v1.json")
         )
+        attempt_history_path = self.state.path / "attempt-history.json"
+        attempt_history = read_json(
+            attempt_history_path,
+            {"schema_version": "radeon-attempt-history.v1", "attempts": []},
+        )
         snippets = []
         for item in location.get("candidates", [])[:8]:
             path = checkout / str(item.get("path", ""))
@@ -791,21 +1128,44 @@ class Pipeline:
                         )[:16000],
                     }
                 )
-        response = self.implement_client.call_json(
-            system=(
-                "Implement the approved plan with minimal structured edits. "
-                "Return JSON: {edits:[{path,old_string,new_string,reason}], "
-                "test_commands:[[argv,...]], summary:string}. Each old_string "
-                "must be a unique exact substring. Test commands must be argv "
-                "arrays, never shell strings. Do not edit files outside the plan."
-            ),
-            user=json.dumps(
-                {"plan": plan, "location": location, "files": snippets},
-                ensure_ascii=False,
-            ),
-            temperature=0.0,
-            max_tokens=16384,
+        interactive = self.state.data.get("interactive_input") or {}
+        pending_edits = (
+            interactive.get("edits")
+            if isinstance(interactive, dict)
+            and isinstance(interactive.get("edits"), list)
+            else []
         )
+        if pending_edits:
+            response = {
+                "edits": pending_edits,
+                "test_commands": (
+                    interactive.get("supplements", {}).get("test_commands", [])
+                    if isinstance(interactive.get("supplements"), dict)
+                    else []
+                ),
+                "summary": "User-supplied structured edits",
+            }
+        else:
+            response = self.implement_client.call_json(
+                system=(
+                    "Implement the approved plan with minimal structured edits. "
+                    "Return JSON: {edits:[{path,old_string,new_string,reason}], "
+                    "test_commands:[[argv,...]], summary:string}. Each old_string "
+                    "must be a unique exact substring. Test commands must be argv "
+                    "arrays, never shell strings. Do not edit files outside the plan."
+                ),
+                user=json.dumps(
+                    {
+                        "plan": plan,
+                        "location": location,
+                        "files": snippets,
+                        "failed_attempts": attempt_history.get("attempts", [])[-5:],
+                    },
+                    ensure_ascii=False,
+                ),
+                temperature=0.0,
+                max_tokens=16384,
+            )
         if not isinstance(response, dict):
             raise PipelineError("implement API must return a JSON object")
         edits = response.get("edits")
@@ -866,6 +1226,16 @@ class Pipeline:
         diff = git_diff(checkout, runner=self.command_runner)
         if not diff.strip():
             raise PipelineError("structured edits produced an empty git diff")
+        diff_sha = hashlib.sha256(diff.encode("utf-8")).hexdigest()[:16]
+        if any(
+            str(attempt.get("diff_sha")) == diff_sha
+            for attempt in attempt_history.get("attempts", [])
+        ):
+            rollback(checkout, phase_dir / "snapshot")
+            raise PipelineError(
+                "implementation generated a patch that already failed; "
+                "return to Plan with the recorded feedback"
+            )
         diff_path = phase_dir / "patch.diff"
         diff_path.write_text(diff, encoding="utf-8")
         integrity = test_integrity_findings(diff)
@@ -879,14 +1249,62 @@ class Pipeline:
             },
         )
 
-        if commands:
-            execution_env = _sanitized_execution_env(self.config)
-            execution_env["PYTHONPYCACHEPREFIX"] = str(
-                phase_dir / "test-logs" / "pycache"
-            )
+        execution_env = _sanitized_execution_env(self.config)
+        execution_env["PYTHONPYCACHEPREFIX"] = str(
+            phase_dir / "test-logs" / "pycache"
+        )
+        static_commands = static_check_commands(checkout, changed)
+        build_commands = incremental_build_commands(checkout, changed)
+        inferred_tests = affected_test_commands(checkout, changed)
+        all_test_commands = list(commands)
+        for command in inferred_tests:
+            if command not in all_test_commands:
+                all_test_commands.append(command)
+
+        static_results = run_tests(
+            checkout,
+            [self._backend_command(command, checkout) for command in static_commands],
+            phase_dir / "static-check-logs",
+            timeout=min(self.timeout, 300),
+            env=execution_env,
+            runner=self.command_runner,
+        )
+        build_results = run_tests(
+            checkout,
+            [self._backend_command(command, checkout) for command in build_commands],
+            phase_dir / "build-logs",
+            timeout=self.timeout,
+            env=execution_env,
+            runner=self.command_runner,
+        )
+        static_report = write_test_report(
+            phase_dir / "static-check-report.json", static_results
+        ) if static_commands else {
+            "schema_version": "radeon-test-report.v1",
+            "passed": True,
+            "reason": "no applicable configured static checks",
+            "commands": [],
+        }
+        build_report = write_test_report(
+            phase_dir / "build-report.json", build_results
+        ) if build_commands else {
+            "schema_version": "radeon-test-report.v1",
+            "passed": True,
+            "reason": "no existing native build tree required",
+            "commands": [],
+        }
+        if not static_commands:
+            _write_json(phase_dir / "static-check-report.json", static_report)
+        if not build_commands:
+            _write_json(phase_dir / "build-report.json", build_report)
+
+        if all_test_commands:
             test_results = run_tests(
                 checkout,
-                [self._backend_command(command, checkout) for command in commands],
+                [
+                    self._backend_command(command, checkout)
+                    for command in all_test_commands
+                ],
                 phase_dir / "test-logs",
                 timeout=self.timeout,
                 env=execution_env,
@@ -905,7 +1323,12 @@ class Pipeline:
                 "commands": [],
             }
             _write_json(phase_dir / "test-report.json", test_report)
-        quality_passed = test_report.get("passed") is True and not integrity
+        quality_passed = (
+            static_report.get("passed") is True
+            and build_report.get("passed") is True
+            and test_report.get("passed") is True
+            and not integrity
+        )
         rolled_back = False
         feedback = None
         if not quality_passed:
@@ -916,9 +1339,24 @@ class Pipeline:
                 "reason": (
                     "test integrity findings"
                     if integrity
+                    else "static checks failed"
+                    if static_report.get("passed") is not True
+                    else "incremental build failed"
+                    if build_report.get("passed") is not True
                     else test_report.get("reason") or "tests failed or were not run"
                 ),
             }
+        attempt = {
+            "at": utc_now(),
+            "diff_sha": diff_sha,
+            "patch_ref": str(diff_path),
+            "changed_files": changed,
+            "quality_passed": quality_passed,
+            "feedback": feedback,
+        }
+        attempt_history.setdefault("attempts", []).append(attempt)
+        _write_json(attempt_history_path, attempt_history)
+        self.state.record_artifact("attempt_history", attempt_history_path)
         change_set = {
             "schema_version": "radeon-change-set.v1",
             "task_id": self.state.config.get("task_id"),
@@ -926,7 +1364,10 @@ class Pipeline:
             "changed_files": changed,
             "edits": edits,
             "test_commands": commands,
+            "effective_test_commands": all_test_commands,
             "test_report": test_report,
+            "static_checks": static_report,
+            "build": build_report,
             "test_integrity": {
                 "passed": not integrity,
                 "findings": integrity,
@@ -936,6 +1377,7 @@ class Pipeline:
             "rolled_back": rolled_back,
             "feedback": feedback,
             "patch_ref": str(diff_path),
+            "diff_sha": diff_sha,
             "created_at": utc_now(),
         }
         path = phase_dir / "change-set.v1.json"
@@ -944,6 +1386,10 @@ class Pipeline:
         self.state.record_artifact("change_set", path)
         self.state.record_artifact("patch", diff_path)
         self.state.record_artifact("test_integrity", integrity_path)
+        self.state.record_artifact(
+            "static_check_report", phase_dir / "static-check-report.json"
+        )
+        self.state.record_artifact("build_report", phase_dir / "build-report.json")
         log.write(
             f"Applied {len(edits)} structured edits across {len(changed)} files; "
             f"tests_passed={test_report.get('passed')} "
@@ -960,10 +1406,14 @@ class Pipeline:
                 "patch": str(diff_path),
                 "test_report": str(phase_dir / "test-report.json"),
                 "test_integrity": str(integrity_path),
+                "static_checks": str(phase_dir / "static-check-report.json"),
+                "build": str(phase_dir / "build-report.json"),
             },
             {
                 "changed_files": len(changed),
                 "tests_passed": test_report.get("passed"),
+                "static_checks_passed": static_report.get("passed"),
+                "build_passed": build_report.get("passed"),
                 "integrity_passed": not integrity,
             },
         )
@@ -980,6 +1430,7 @@ class Pipeline:
         change_set = read_json(
             _artifact(self.state, "phases/06-implement/change-set.v1.json")
         )
+        issue = self.state.data.get("selected_issue") or {}
         baseline = dict(reproduction.get("execution") or {})
         commands = [
             [str(part) for part in command]
@@ -1006,6 +1457,35 @@ class Pipeline:
         integrity_passed = (
             change_set.get("test_integrity", {}).get("passed") is True
         )
+        requirements = (
+            (issue.get("score") or {}).get("gpu_requirements")
+            if isinstance(issue.get("score"), dict)
+            else {}
+        ) or {}
+        test_types = [str(value) for value in requirements.get("test_types", [])]
+        specialized_required = requires_specialized_validation(test_types)
+        specialized_raw = None
+        if specialized_required and self.execute and self.validation_adapter is not None:
+            try:
+                specialized_raw = self.validation_adapter.validate(
+                    issue=issue,
+                    checkout=str(checkout),
+                    baseline=baseline,
+                    fixed=fixed,
+                    hardware=self.hardware.to_dict(),
+                    requested_tests=test_types,
+                )
+            except Exception as error:
+                specialized_raw = {
+                    "status": "error",
+                    "passed": False,
+                    "reason": f"{type(error).__name__}: {error}",
+                    "evidence_refs": [],
+                }
+        specialized = validate_specialized_evidence(
+            specialized_raw, required=specialized_required
+        )
+        specialized_passed = specialized.get("passed") is True
         has_evidence = (
             self.execute and bool(commands) and bool(baseline_results) and bool(fixed_results)
         )
@@ -1013,18 +1493,31 @@ class Pipeline:
             fix_confirmed: bool | None = None
         else:
             fix_confirmed = bool(
-                self.hardware.exact_gfx1100
+                self.hardware.matches_target(self.target_arch)
                 and baseline_failed
                 and fixed_succeeded
                 and test_passed
                 and integrity_passed
+                and (not specialized_required or specialized_passed)
             )
         deterministic = {
-            "target_gfx1100": self.hardware.exact_gfx1100,
+            "target_architecture": self.target_arch,
+            "target_architecture_match": self.hardware.matches_target(
+                self.target_arch
+            ),
+            "target_gfx1100": (
+                self.hardware.exact_gfx1100
+                if self.target_arch == TARGET_GFX
+                else None
+            ),
             "baseline_failed": baseline_failed,
             "fixed_succeeded": fixed_succeeded,
             "tests_passed": test_passed,
             "test_integrity_passed": integrity_passed,
+            "specialized_validation_required": specialized_required,
+            "specialized_validation_passed": (
+                specialized_passed if specialized_required else True
+            ),
             "has_complete_evidence": has_evidence,
             "fix_confirmed": fix_confirmed,
         }
@@ -1041,6 +1534,7 @@ class Pipeline:
                     "baseline": baseline,
                     "fixed": fixed,
                     "tests": change_set.get("test_report"),
+                    "specialized_validation": specialized,
                     "diff": Path(str(change_set["patch_ref"])).read_text(
                         encoding="utf-8"
                     )[:30000],
@@ -1060,6 +1554,8 @@ class Pipeline:
                 self.state.phase_dir("implement") / "test-report.json"
             ),
             "deterministic_gates": deterministic,
+            "specialized_validation": specialized,
+            "tolerance": tolerance_for(self._dtype_hint(issue)),
             "fix_confirmed": fix_confirmed,
             "independent_assessment": explanation,
             "created_at": utc_now(),
@@ -1081,6 +1577,7 @@ class Pipeline:
 
     def phase_publish(self, log: PhaseLog) -> tuple[dict[str, Any], dict[str, Any]]:
         issue = self.state.data.get("selected_issue") or {}
+        checkout = Path(str(self.state.data.get("checkout", "")))
         validation = read_json(
             _artifact(self.state, "phases/07-validate/validation-report.v1.json")
         )
@@ -1088,10 +1585,14 @@ class Pipeline:
             _artifact(self.state, "phases/06-implement/change-set.v1.json")
         )
         phase_dir = self.state.phase_dir("publish")
+        compliance = self._contribution_policy(checkout)
         body_path = phase_dir / "pr-body.md"
-        body_path.write_text(
-            self._pr_body(issue, change_set, validation), encoding="utf-8"
-        )
+        body = self._pr_body(issue, change_set, validation, compliance)
+        body, polish = self._polish_pr_body(body, issue, change_set, validation)
+        compliance["style_polish"] = polish
+        if not self._disclosure_intact(body):
+            raise PipelineError("PR body is missing the mandatory agent disclosure")
+        body_path.write_text(body, encoding="utf-8")
         publish_data: dict[str, Any] = {
             "requested": self.publish,
             "status": "not_requested",
@@ -1117,6 +1618,7 @@ class Pipeline:
             ),
             "pr_body_ref": str(body_path),
             "publication": publish_data,
+            "contribution_compliance": compliance,
             "created_at": utc_now(),
         }
         solution_path = phase_dir / "solution-report.v1.json"
@@ -1147,19 +1649,21 @@ class Pipeline:
         issue: dict[str, Any],
         change_set: dict[str, Any],
         validation: dict[str, Any],
+        compliance: dict[str, Any] | None = None,
     ) -> str:
         gates = validation.get("deterministic_gates") or {}
         changed = "\n".join(
             f"- `{path}`" for path in change_set.get("changed_files", [])
         ) or "- No files recorded"
-        return (
+        body = (
             "## Summary\n\n"
-            f"{change_set.get('summary') or 'Addresses the reported RX 7900 issue.'}\n\n"
+            f"{change_set.get('summary') or 'Addresses the reported ROCm issue.'}\n\n"
             f"Closes #{issue.get('number')}.\n\n"
             "## Changed files\n\n"
             f"{changed}\n\n"
             "## Validation\n\n"
-            f"- RX 7900 / gfx1100: `{gates.get('target_gfx1100')}`\n"
+            f"- Target architecture `{self.target_arch}`: "
+            f"`{gates.get('target_architecture_match')}`\n"
             f"- Baseline failed: `{gates.get('baseline_failed')}`\n"
             f"- Fixed run passed: `{gates.get('fixed_succeeded')}`\n"
             f"- Tests passed: `{gates.get('tests_passed')}`\n"
@@ -1169,6 +1673,14 @@ class Pipeline:
             "automation and independently checked by a separately configured "
             "validation model. Maintainer review is still required.\n"
         )
+        template = (compliance or {}).get("pr_template")
+        if template:
+            body += (
+                "\n---\n\n## Repository PR template\n\n"
+                + str(template).strip()
+                + "\n"
+            )
+        return body
 
     def _publish_draft(
         self, issue: dict[str, Any], body_path: Path
@@ -1197,7 +1709,7 @@ class Pipeline:
                     "commit",
                     "-s",
                     "-m",
-                    f"fix: address RX 7900 issue #{issue.get('number')}",
+                    f"fix: address ROCm issue #{issue.get('number')}",
                 ],
             )
             for command in commands:
@@ -1268,6 +1780,119 @@ class Pipeline:
             "pr_url": url,
         }
 
+    @staticmethod
+    def _contribution_policy(checkout: Path) -> dict[str, Any]:
+        contributing = None
+        contributing_text = ""
+        for relative in (
+            "CONTRIBUTING.md",
+            ".github/CONTRIBUTING.md",
+            "docs/CONTRIBUTING.md",
+        ):
+            path = checkout / relative
+            if path.is_file():
+                contributing = relative
+                contributing_text = path.read_text(
+                    encoding="utf-8", errors="replace"
+                )[:20000]
+                break
+        template = None
+        template_source = None
+        for relative in (
+            ".github/pull_request_template.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            "docs/pull_request_template.md",
+        ):
+            path = checkout / relative
+            if path.is_file():
+                template_source = relative
+                template = path.read_text(
+                    encoding="utf-8", errors="replace"
+                )[:8000]
+                break
+        lowered = contributing_text.casefold()
+        return {
+            "contributing_read": contributing is not None,
+            "contributing_source": contributing,
+            "dco_required": (
+                "developer certificate of origin" in lowered
+                or "signed-off-by" in lowered
+                or " dco" in lowered
+            ),
+            "conventional_commits": (
+                "conventional commit" in lowered
+                or "fix(" in contributing_text
+                or "feat(" in contributing_text
+            ),
+            "pr_template_source": template_source,
+            "pr_template_filled": template is not None,
+            "pr_template": template,
+        }
+
+    @staticmethod
+    def _disclosure_intact(body: str) -> bool:
+        required = (
+            "This change was prepared with assistance from the radeon-issue "
+            "automation"
+        )
+        return required in body
+
+    def _polish_pr_body(
+        self,
+        body: str,
+        issue: dict[str, Any],
+        change_set: dict[str, Any],
+        validation: dict[str, Any],
+    ) -> tuple[str, dict[str, Any]]:
+        if self.implement_client is None:
+            return body, {"applied": False, "reason": "implement model unavailable"}
+        try:
+            response = self.implement_client.call_json(
+                system=(
+                    "Rewrite the supplied Draft PR body in concise, natural "
+                    "maintainer prose. Preserve every technical fact, changed-file "
+                    "name, Issue number, validation result, repository template, "
+                    "and the disclosure sentence byte-for-byte. Return JSON with "
+                    "body_markdown only."
+                ),
+                user=json.dumps(
+                    {
+                        "body_markdown": body,
+                        "issue_number": issue.get("number"),
+                        "changed_files": change_set.get("changed_files", []),
+                        "fix_confirmed": validation.get("fix_confirmed"),
+                    },
+                    ensure_ascii=False,
+                ),
+                temperature=0.5,
+                max_tokens=8192,
+            )
+        except Exception as error:
+            return body, {
+                "applied": False,
+                "reason": f"{type(error).__name__}: {error}",
+            }
+        polished = (
+            response.get("body_markdown")
+            if isinstance(response, dict)
+            else None
+        )
+        if not isinstance(polished, str) or len(polished) < len(body) * 0.5:
+            return body, {"applied": False, "reason": "invalid or truncated response"}
+        anchors = [
+            f"#{issue.get('number')}",
+            *[str(value) for value in change_set.get("changed_files", [])],
+            f"`{validation.get('fix_confirmed')}`",
+        ]
+        if not self._disclosure_intact(polished) or any(
+            anchor and anchor not in polished for anchor in anchors
+        ):
+            return body, {
+                "applied": False,
+                "reason": "polish changed required facts or disclosure",
+            }
+        return polished, {"applied": True, "reason": None}
+
     def _final_report(
         self,
         issue: dict[str, Any],
@@ -1279,10 +1904,40 @@ class Pipeline:
             "# Radeon Issue-to-PR 运行报告\n\n"
             f"- 仓库：`{self.state.config['repo']}`\n"
             f"- Issue：#{issue.get('number')} {issue.get('title', '')}\n"
-            f"- 本机：`gfx1100`，显存 `{self.hardware.vram_gb or '未知'} GiB`\n"
+            f"- 本机目标：`{self.target_arch}`，显存 "
+            f"`{self.hardware.vram_gb or '未知'} GiB`\n"
             f"- 修改文件：`{len(change_set.get('changed_files', []))}`\n"
             f"- 修复确认：`{validation.get('fix_confirmed')}`\n"
             f"- 发布状态：`{publication.get('status')}`\n"
             f"- Draft PR：{publication.get('pr_url') or '未创建'}\n\n"
             "完整命令输出见 `logs/`，逐阶段结构化证据见 `phases/`。\n"
         )
+
+    @staticmethod
+    def _dtype_hint(issue: dict[str, Any]) -> str | None:
+        text = f"{issue.get('title', '')}\n{issue.get('body', '')}".casefold()
+        for name in ("bfloat16", "bf16", "float16", "fp16", "float32", "fp32", "fp8"):
+            if name in text:
+                return name
+        return None
+
+    @staticmethod
+    def _knowledge(name: str) -> str:
+        candidates = (
+            Path(__file__).parent / "data" / name,
+            Path.home()
+            / ".claude"
+            / "skills"
+            / "radeon-issue-fix"
+            / "references"
+            / name,
+        )
+        for path in candidates:
+            try:
+                return path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+        return "No additional curated reference was installed."
+
+
+Pipeline = IssuePipeline

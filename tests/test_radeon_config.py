@@ -12,10 +12,12 @@ sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 
 from radeon_issue.config import (  # noqa: E402
     ConfigError,
+    configure_opencode_profile,
     configure_profile,
     contains_secret,
     load_config,
     load_secrets,
+    opencode_data_home,
     redact_text,
     render_runtime_registry,
     validate_separation,
@@ -107,6 +109,24 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertNotIn("implement-secret", rendered)
         self.assertNotIn("validate-secret", rendered)
+
+    def test_opencode_roles_require_different_providers_and_auth_stores(self) -> None:
+        configure_opencode_profile(
+            "implement", model="minimax/coding-model", family="minimax"
+        )
+        for role in ("implement", "validate"):
+            auth = opencode_data_home(role) / "opencode" / "auth.json"
+            auth.parent.mkdir(parents=True, exist_ok=True)
+            auth.write_text('{"provider":"configured"}\n', encoding="utf-8")
+        configure_opencode_profile(
+            "validate", model="deepseek/reasoner", family="deepseek"
+        )
+        config = load_config()
+        self.assertEqual([], validate_separation(config, {}))
+
+        config["validate_model"] = "minimax/other"
+        config["validate_family"] = "other"
+        self.assertTrue(validate_separation(config, {}))
 
 
 if __name__ == "__main__":

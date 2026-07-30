@@ -1,0 +1,24 @@
+{
+  "schema_version": "radeon-repository-presets.v1",
+  "presets": {
+    "amd-ai": [
+      "ROCm/aiter",
+      "ROCm/ROCm",
+      "vllm-project/vllm",
+      "sgl-project/sglang",
+      "triton-lang/triton",
+      "pytorch/pytorch",
+      "PaddlePaddle/Paddle",
+      "SemiAnalysisAI/InferenceX"
+    ],
+    "inference": [
+      "vllm-project/vllm",
+      "sgl-project/sglang",
+      "SemiAnalysisAI/InferenceX"
+    ],
+    "rocm": [
+      "ROCm/aiter",
+      "ROCm/ROCm"
+    ]
+  }
+}

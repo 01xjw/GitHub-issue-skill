@@ -11,6 +11,9 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PR_URL_RE = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)"
+)
 
 
 class GitHubError(RuntimeError):
@@ -85,6 +88,32 @@ class GitHubCLI:
             )
         return result.stdout.strip().splitlines()[-1]
 
+    def get_issue(self, repo: str, number: int, *, enrich: bool = True) -> dict:
+        repo = validate_repo(repo)
+        if number < 1:
+            raise ValueError("issue number must be positive")
+        result = self._run(
+            [
+                "gh",
+                "api",
+                f"repos/{repo}/issues/{number}",
+            ],
+            timeout=60,
+        )
+        if result.returncode != 0:
+            raise GitHubError(
+                f"GitHub issue fetch failed for {repo}#{number} "
+                f"(gh exited {result.returncode})"
+            )
+        try:
+            issue = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise GitHubError("GitHub issue response was not valid JSON") from error
+        if not isinstance(issue, dict) or "pull_request" in issue:
+            raise GitHubError(f"{repo}#{number} is not an Issue")
+        issue["repo"] = repo
+        return self.enrich_issue(repo, issue) if enrich else issue
+
     def collect_open_issues(
         self,
         repo: str,
@@ -158,6 +187,133 @@ class GitHubCLI:
             "complete": True,
         }
         return issues, manifest
+
+    def enrich_issue(self, repo: str, issue: dict) -> dict:
+        """Attach comments, timeline events, and linked-PR title/state evidence.
+
+        Enrichment errors are recorded on the issue instead of aborting the
+        repository review, preserving an honest completeness trail.
+        """
+        validate_repo(repo)
+        try:
+            number = int(issue["number"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise GitHubError("cannot enrich an issue without a number") from error
+        result = dict(issue)
+        errors: list[str] = []
+
+        comments_result = self._run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                f"repos/{repo}/issues/{number}/comments",
+                "--jq",
+                ".[]",
+            ],
+            timeout=180,
+        )
+        comments: list[dict] = []
+        if comments_result.returncode == 0:
+            comments = self._json_objects(comments_result.stdout)
+        else:
+            errors.append(f"comments collection exited {comments_result.returncode}")
+        result["comments"] = comments
+
+        timeline_result = self._run(
+            [
+                "gh",
+                "api",
+                "--paginate",
+                "-H",
+                "Accept: application/vnd.github+json",
+                f"repos/{repo}/issues/{number}/timeline",
+                "--jq",
+                ".[]",
+            ],
+            timeout=180,
+        )
+        timeline: list[dict] = []
+        if timeline_result.returncode == 0:
+            timeline = self._json_objects(timeline_result.stdout)
+        else:
+            errors.append(f"timeline collection exited {timeline_result.returncode}")
+        result["timeline"] = timeline
+
+        linked = self._linked_pr_refs(repo, result, comments, timeline)
+        pull_requests: list[dict] = []
+        for linked_repo, pull_number in linked[:20]:
+            pr_result = self._run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{linked_repo}/pulls/{pull_number}",
+                    "--jq",
+                    "{number,title,state,merged_at,html_url}",
+                ],
+                timeout=60,
+            )
+            if pr_result.returncode != 0:
+                errors.append(
+                    f"linked PR {linked_repo}#{pull_number} exited "
+                    f"{pr_result.returncode}"
+                )
+                continue
+            values = self._json_objects(pr_result.stdout)
+            if values:
+                pr = values[-1]
+                pr["repo"] = linked_repo
+                pull_requests.append(pr)
+        result["linked_pull_requests"] = pull_requests
+        result["enrichment"] = {
+            "complete": not errors,
+            "comments": len(comments),
+            "timeline_events": len(timeline),
+            "linked_pull_requests": len(pull_requests),
+            "errors": errors,
+        }
+        return result
+
+    @staticmethod
+    def _json_objects(text: str) -> list[dict]:
+        values: list[dict] = []
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                values.append(value)
+        return values
+
+    @staticmethod
+    def _linked_pr_refs(
+        repo: str,
+        issue: dict,
+        comments: list[dict],
+        timeline: list[dict],
+    ) -> list[tuple[str, int]]:
+        refs: list[tuple[str, int]] = []
+        texts = [str(issue.get("body") or "")]
+        texts.extend(str(comment.get("body") or "") for comment in comments)
+        for text in texts:
+            for match in PR_URL_RE.finditer(text):
+                refs.append((match.group(1), int(match.group(2))))
+            for number in re.findall(r"(?<!\w)#(\d+)\b", text):
+                refs.append((repo, int(number)))
+        for event in timeline:
+            source = event.get("source") or {}
+            linked_issue = (
+                source.get("issue") if isinstance(source, dict) else None
+            ) or {}
+            if isinstance(linked_issue, dict) and linked_issue.get("pull_request"):
+                try:
+                    refs.append((repo, int(linked_issue["number"])))
+                except (KeyError, TypeError, ValueError):
+                    pass
+        return list(dict.fromkeys(refs))
 
     def clone(self, repo: str, destination: Path) -> Path:
         validate_repo(repo)

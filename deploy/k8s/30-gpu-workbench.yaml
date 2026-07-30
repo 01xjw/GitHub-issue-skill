@@ -1,0 +1,89 @@
+# Layer L4: the only configuration that produces valid GPU evidence.
+#
+# Requires a real RX 7900 node, the AMD GPU device plugin installed in the
+# cluster, and a node label identifying the gfx target. No fake rocminfo is
+# mounted here: detect_local_hardware() reads the real KFD topology, and the
+# End-to-End detects the scheduled node's actual architecture. Interactive can
+# additionally require one with --target-arch.
+#
+#   kubectl apply -f deploy/k8s/30-gpu-workbench.yaml
+#   kubectl -n radeon-issue exec -it deploy/radeon-issue-gpu -- bash
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radeon-issue-gpu
+  namespace: radeon-issue
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: radeon-issue
+      role: gpu
+  template:
+    metadata:
+      labels:
+        app: radeon-issue
+        role: gpu
+    spec:
+      serviceAccountName: radeon-issue-runner
+      automountServiceAccountToken: false
+      # Optionally add your node-labeller's selector here, for example:
+      # nodeSelector: {amd.com/gpu.device-id: gfx1201}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        # Mapping /dev/kfd and /dev/dri is not enough: they are owned by the
+        # render and video groups. Without membership the container opens
+        # nothing and reports zero devices, which is indistinguishable from
+        # several real ROCm bugs. Replace with this node's actual GIDs.
+        supplementalGroups: [44, 110]
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gpu
+          image: REGISTRY/radeon-issue-skill:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /work/home
+            - name: TMPDIR
+              value: /tmp
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef: {name: radeon-issue-credentials, key: GITHUB_TOKEN}
+            - name: IMPLEMENT_API_KEY
+              valueFrom:
+                secretKeyRef: {name: radeon-issue-credentials, key: IMPLEMENT_API_KEY}
+            - name: VALIDATE_API_KEY
+              valueFrom:
+                secretKeyRef: {name: radeon-issue-credentials, key: VALIDATE_API_KEY}
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              cpu: "4"
+              memory: 16Gi
+              amd.com/gpu: "1"
+            limits:
+              cpu: "8"
+              memory: 32Gi
+              amd.com/gpu: "1"
+      volumes:
+        - name: work
+          persistentVolumeClaim:
+            claimName: radeon-issue-work
+        - name: tmp
+          emptyDir: {}

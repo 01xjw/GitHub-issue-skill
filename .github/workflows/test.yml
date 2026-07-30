@@ -1,0 +1,25 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  stdlib-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile
+        run: python3 -m compileall -q shared/scripts/radeon_issue tests
+      - name: Unit and mocked mode tests
+        run: python3 -m unittest discover -s tests -p 'test_radeon_*.py' -v
+      - name: Skill structure
+        run: python3 shared/tests/validate_skill.py --all
+      - name: Dry end-to-end smoke
+        run: bash tests/e2e_dry_run.sh

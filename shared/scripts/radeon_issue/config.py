@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 CONFIG_ENV = "RADEON_ISSUE_CONFIG_HOME"
 PROFILE_NAMES = ("implement", "validate")
+BACKENDS = ("direct", "opencode")
 ENV_NAMES = {
     "implement": {
         "endpoint": "RADEON_ISSUE_IMPLEMENT_BASE_URL",
@@ -40,6 +41,14 @@ def config_path() -> Path:
 
 def secrets_path() -> Path:
     return config_dir() / "secrets.env"
+
+
+def opencode_data_home(profile: str) -> Path:
+    return config_dir() / f"opencode-{profile}" / "data"
+
+
+def opencode_config_home(profile: str) -> Path:
+    return config_dir() / f"opencode-{profile}" / "config"
 
 
 def _atomic_write(path: Path, text: str, mode: int) -> None:
@@ -95,6 +104,7 @@ def save_config(config: dict[str, Any], path: Path | None = None) -> Path:
     for profile in PROFILE_NAMES:
         ordered.extend(
             (
+                f"{profile}_backend",
                 f"{profile}_endpoint",
                 f"{profile}_model",
                 f"{profile}_family",
@@ -184,6 +194,7 @@ def configure_profile(
     config.update(
         {
             "version": 1,
+            f"{profile}_backend": "direct",
             f"{profile}_endpoint": endpoint,
             f"{profile}_model": model,
             f"{profile}_family": family,
@@ -205,6 +216,73 @@ def configure_profile(
     return saved_config, saved_secrets
 
 
+def configure_opencode_profile(
+    profile: str,
+    *,
+    model: str,
+    family: str,
+    config_file: Path | None = None,
+) -> Path:
+    if profile not in PROFILE_NAMES:
+        raise ConfigError(f"unknown API profile: {profile}")
+    model = model.strip()
+    family = family.strip()
+    if "/" not in model:
+        raise ConfigError("OpenCode model must use provider/model format")
+    if not family:
+        raise ConfigError("model family is required")
+    config = load_config(config_file)
+    config.update(
+        {
+            "version": 1,
+            f"{profile}_backend": "opencode",
+            f"{profile}_model": model,
+            f"{profile}_family": family,
+            f"{profile}_opencode_data_home": str(opencode_data_home(profile)),
+            f"{profile}_opencode_config_home": str(opencode_config_home(profile)),
+        }
+    )
+    data_home = opencode_data_home(profile)
+    config_home = opencode_config_home(profile)
+    data_home.mkdir(parents=True, exist_ok=True)
+    (config_home / "opencode").mkdir(parents=True, exist_ok=True)
+    data_home.chmod(0o700)
+    config_home.chmod(0o700)
+    # Internal role calls receive all required evidence in the prompt. Deny
+    # tools so the reviewer cannot mutate code and the implement role cannot
+    # bypass the workflow's structured-edit gate.
+    role_config = {
+        "$schema": "https://opencode.ai/config.json",
+        "permission": {
+            "bash": "deny",
+            "edit": "deny",
+            "write": "deny",
+            "read": "deny",
+            "skill": "deny",
+            "question": "deny",
+        },
+    }
+    _atomic_write(
+        config_home / "opencode" / "opencode.json",
+        json.dumps(role_config, ensure_ascii=False, indent=2) + "\n",
+        0o600,
+    )
+    if all(str(config.get(f"{name}_model", "")).strip() for name in PROFILE_NAMES):
+        errors = validate_separation(config, load_secrets())
+        if errors:
+            raise ConfigError("; ".join(errors))
+    return save_config(config, config_file)
+
+
+def opencode_environment(profile: str) -> dict[str, str]:
+    if profile not in PROFILE_NAMES:
+        raise ConfigError(f"unknown OpenCode profile: {profile}")
+    env = dict(os.environ)
+    env["XDG_DATA_HOME"] = str(opencode_data_home(profile))
+    env["XDG_CONFIG_HOME"] = str(opencode_config_home(profile))
+    return env
+
+
 def prompt_api_key(*, stdin: TextIO | None = None, from_stdin: bool = False) -> str:
     if from_stdin:
         stream = stdin
@@ -220,6 +298,72 @@ def _same_secret(left: str, right: str) -> bool:
     return bool(left and right) and hmac.compare_digest(left.encode(), right.encode())
 
 
+def role_backend(config: dict[str, Any], profile: str) -> str:
+    """Backend one role will actually use. ``direct`` is the historical default."""
+    if profile not in PROFILE_NAMES:
+        raise ConfigError(f"unknown API profile: {profile}")
+    return str(config.get(f"{profile}_backend") or "direct")
+
+
+def required_executables(
+    config: dict[str, Any] | None = None,
+    *,
+    profiles: tuple[str, ...] = PROFILE_NAMES,
+) -> tuple[str, ...]:
+    """External tools this configuration genuinely needs.
+
+    ``opencode`` is only mandatory for roles routed through it. Reporting a
+    working direct-API install as broken because an optional host program is
+    absent sends newcomers chasing a dependency they do not need.
+    """
+    config = config if config is not None else load_config()
+    tools = ["git", "gh"]
+    if any(role_backend(config, profile) == "opencode" for profile in profiles):
+        tools.append("opencode")
+    return tuple(tools)
+
+
+def role_errors(
+    config: dict[str, Any],
+    secrets: dict[str, str],
+    profile: str,
+) -> list[str]:
+    """Problems with one role alone, ignoring the cross-role isolation rule."""
+    backend = role_backend(config, profile)
+    if backend not in BACKENDS:
+        return [f"{profile} backend must be one of {BACKENDS}"]
+    errors: list[str] = []
+    for field in ("model", "family"):
+        if not str(config.get(f"{profile}_{field}", "")).strip():
+            errors.append(f"{profile} {field} is not configured")
+    if backend == "direct":
+        for field in ("endpoint", "api_key_env"):
+            if not str(config.get(f"{profile}_{field}", "")).strip():
+                errors.append(f"{profile} {field} is not configured")
+        env_name = str(config.get(f"{profile}_api_key_env", ""))
+        if env_name and not secrets.get(env_name):
+            errors.append(f"{profile} API key value is not configured")
+    else:
+        model = str(config.get(f"{profile}_model", ""))
+        if "/" not in model:
+            errors.append(f"{profile} OpenCode model must use provider/model")
+        auth = opencode_data_home(profile) / "opencode" / "auth.json"
+        if not auth.is_file():
+            errors.append(
+                f"{profile} OpenCode auth is missing; run "
+                f"`radeon-issue configure opencode --role {profile}`"
+            )
+    return errors
+
+
+def role_configured(
+    config: dict[str, Any],
+    secrets: dict[str, str],
+    profile: str,
+) -> bool:
+    return not role_errors(config, secrets, profile)
+
+
 def validate_separation(
     config: dict[str, Any] | None = None,
     secrets: dict[str, str] | None = None,
@@ -229,20 +373,11 @@ def validate_separation(
     secrets = secrets if secrets is not None else load_secrets()
     errors: list[str] = []
     for profile in PROFILE_NAMES:
-        for field in ("endpoint", "model", "family", "api_key_env"):
-            if not str(config.get(f"{profile}_{field}", "")).strip():
-                errors.append(f"{profile} {field} is not configured")
-        env_name = str(config.get(f"{profile}_api_key_env", ""))
-        if env_name and not secrets.get(env_name):
-            errors.append(f"{profile} API key value is not configured")
+        errors.extend(role_errors(config, secrets, profile))
 
     if errors:
         return errors
 
-    if normalize_endpoint(str(config["implement_endpoint"])) == normalize_endpoint(
-        str(config["validate_endpoint"])
-    ):
-        errors.append("implement and validate endpoints must differ")
     if str(config["implement_model"]).strip().casefold() == str(
         config["validate_model"]
     ).strip().casefold():
@@ -252,10 +387,27 @@ def validate_separation(
     ).strip().casefold():
         errors.append("implement and validate model families must differ")
 
-    implement_key = secrets[str(config["implement_api_key_env"])]
-    validate_key = secrets[str(config["validate_api_key_env"])]
-    if _same_secret(implement_key, validate_key):
-        errors.append("implement and validate API key values must differ")
+    implement_backend = str(config.get("implement_backend") or "direct")
+    validate_backend = str(config.get("validate_backend") or "direct")
+    if implement_backend == validate_backend == "direct":
+        if normalize_endpoint(str(config["implement_endpoint"])) == normalize_endpoint(
+            str(config["validate_endpoint"])
+        ):
+            errors.append("implement and validate endpoints must differ")
+        implement_key = secrets[str(config["implement_api_key_env"])]
+        validate_key = secrets[str(config["validate_api_key_env"])]
+        if _same_secret(implement_key, validate_key):
+            errors.append("implement and validate API key values must differ")
+    elif implement_backend == validate_backend == "opencode":
+        implement_provider = str(config["implement_model"]).split("/", 1)[0].casefold()
+        validate_provider = str(config["validate_model"]).split("/", 1)[0].casefold()
+        if implement_provider == validate_provider:
+            errors.append(
+                "implement and validate OpenCode providers must differ so credentials "
+                "cannot share one provider identity"
+            )
+        if opencode_data_home("implement") == opencode_data_home("validate"):
+            errors.append("implement and validate OpenCode auth directories must differ")
     return errors
 
 
@@ -268,11 +420,30 @@ def require_configuration() -> tuple[dict[str, Any], dict[str, str]]:
     return config, secrets
 
 
+def require_role_configuration(
+    profile: str,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Load and validate one role without imposing cross-role isolation.
+
+    Reviewer mode uses the Implement profile for grounded classification and
+    has no patch to independently validate, so requiring a second model there
+    would be setup friction without a safety benefit.
+    """
+    config = load_config()
+    secrets = load_secrets()
+    errors = role_errors(config, secrets, profile)
+    if errors:
+        raise ConfigError("; ".join(errors))
+    return config, secrets
+
+
 def runtime_environment(
     config: dict[str, Any], secrets: dict[str, str]
 ) -> dict[str, str]:
     env = dict(os.environ)
     for profile in PROFILE_NAMES:
+        if str(config.get(f"{profile}_backend") or "direct") != "direct":
+            continue
         endpoint_env = ENV_NAMES[profile]["endpoint"]
         key_env = str(config[f"{profile}_api_key_env"])
         env[endpoint_env] = str(config[f"{profile}_endpoint"])
@@ -285,11 +456,15 @@ def redacted_config(config: dict[str, Any]) -> dict[str, Any]:
         "version": config.get("version", 1),
         "profiles": {
             profile: {
+                "backend": config.get(f"{profile}_backend", "direct"),
                 "endpoint": config.get(f"{profile}_endpoint"),
                 "model": config.get(f"{profile}_model"),
                 "family": config.get(f"{profile}_family"),
                 "endpoint_env": ENV_NAMES[profile]["endpoint"],
                 "api_key_env": config.get(f"{profile}_api_key_env"),
+                "opencode_data_home": config.get(
+                    f"{profile}_opencode_data_home"
+                ),
             }
             for profile in PROFILE_NAMES
         },
@@ -303,12 +478,24 @@ def render_runtime_registry(config: dict[str, Any], destination: Path) -> Path:
         "agents:",
     ]
     for profile in PROFILE_NAMES:
+        backend = str(config.get(f"{profile}_backend") or "direct")
+        lines.extend((f"  {profile}:", f"    type: {backend}"))
+        if backend == "direct":
+            lines.extend(
+                (
+                    f"    endpoint_env: {ENV_NAMES[profile]['endpoint']}",
+                    f"    api_key_env: {config[f'{profile}_api_key_env']}",
+                )
+            )
+        else:
+            lines.extend(
+                (
+                    f"    data_home: {json.dumps(str(opencode_data_home(profile)))}",
+                    f"    config_home: {json.dumps(str(opencode_config_home(profile)))}",
+                )
+            )
         lines.extend(
             (
-                f"  {profile}:",
-                "    type: openai_compatible",
-                f"    endpoint_env: {ENV_NAMES[profile]['endpoint']}",
-                f"    api_key_env: {config[f'{profile}_api_key_env']}",
                 f"    model: {json.dumps(config[f'{profile}_model'])}",
                 f"    family: {json.dumps(config[f'{profile}_family'])}",
             )

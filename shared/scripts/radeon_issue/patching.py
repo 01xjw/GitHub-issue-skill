@@ -174,6 +174,82 @@ def run_tests(
     return results
 
 
+def affected_test_commands(
+    checkout: Path,
+    changed_files: Sequence[str],
+) -> list[list[str]]:
+    """Infer a conservative Python test subset from changed source paths."""
+    selected: list[str] = []
+    for relative in changed_files:
+        path = Path(relative)
+        if path.suffix != ".py":
+            continue
+        if path.name.startswith("test_") or "tests" in path.parts:
+            selected.append(str(path))
+            continue
+        names = {f"test_{path.name}", f"{path.stem}_test.py"}
+        candidates = [
+            checkout / path.parent / name for name in names
+        ]
+        tests_root = checkout / "tests"
+        if tests_root.is_dir():
+            for name in names:
+                candidates.extend(tests_root.rglob(name))
+        for candidate in candidates:
+            if candidate.is_file():
+                selected.append(str(candidate.relative_to(checkout)))
+    selected = list(dict.fromkeys(selected))
+    return [["python", "-m", "pytest", "-q", *selected]] if selected else []
+
+
+def static_check_commands(
+    checkout: Path,
+    changed_files: Sequence[str],
+) -> list[list[str]]:
+    """Return checks that are available and appropriate for changed files."""
+    commands: list[list[str]] = []
+    python_files = [path for path in changed_files if Path(path).suffix == ".py"]
+    native_files = [
+        path
+        for path in changed_files
+        if Path(path).suffix.casefold()
+        in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cu", ".cuh", ".hip"}
+    ]
+    if python_files:
+        commands.append(["python", "-m", "py_compile", *python_files])
+        if shutil.which("ruff") and (
+            (checkout / "pyproject.toml").is_file()
+            or (checkout / "ruff.toml").is_file()
+            or (checkout / ".ruff.toml").is_file()
+        ):
+            commands.append(["ruff", "check", *python_files])
+    if native_files and shutil.which("clang-format"):
+        commands.append(["clang-format", "--dry-run", "--Werror", *native_files])
+    return commands
+
+
+def incremental_build_commands(
+    checkout: Path,
+    changed_files: Sequence[str],
+) -> list[list[str]]:
+    """Use an existing native build tree; never invent a fresh heavy build."""
+    native = any(
+        Path(path).suffix.casefold()
+        in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cu", ".cuh", ".hip"}
+        or Path(path).name in {"CMakeLists.txt", "Makefile"}
+        for path in changed_files
+    )
+    if not native:
+        return []
+    for directory in ("build", "cmake-build-debug", "cmake-build-release"):
+        build = checkout / directory
+        if build.is_dir() and (build / "CMakeCache.txt").is_file():
+            return [["cmake", "--build", directory, "-j2"]]
+    if (checkout / "Makefile").is_file():
+        return [["make", "-j2"]]
+    return []
+
+
 def git_diff(checkout: Path, *, runner: Runner = subprocess.run) -> str:
     result = run_command(
         ["git", "diff", "--no-ext-diff", "--binary"],

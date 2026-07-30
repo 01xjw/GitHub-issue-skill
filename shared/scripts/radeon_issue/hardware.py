@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+from importlib import metadata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -68,13 +69,25 @@ class LocalHardware:
     gpu_count: int
     vram_gb: float | None
     source: str
+    rocm_version: str | None = None
+    driver_version: str | None = None
+    dependencies: dict[str, str | None] | None = None
+
+    def matches_target(self, target_arch: str) -> bool:
+        target = str(target_arch).strip().casefold()
+        return bool(target) and bool(self.architectures) and set(
+            value.casefold() for value in self.architectures
+        ) == {target}
 
     @property
     def exact_gfx1100(self) -> bool:
-        return bool(self.architectures) and set(self.architectures) == {TARGET_GFX}
+        """Compatibility property for existing callers and persisted tests."""
+        return self.matches_target(TARGET_GFX)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self) | {"exact_gfx1100": self.exact_gfx1100}
+        payload = asdict(self)
+        payload["dependencies"] = dict(self.dependencies or {})
+        return payload | {"exact_gfx1100": self.exact_gfx1100}
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,14 +171,35 @@ def detect_local_hardware(
         gpu_count=len(arches),
         vram_gb=_sysfs_vram_gb(),
         source=source,
+        rocm_version=_first_line(
+            Path("/opt/rocm/.info/version"),
+            Path("/opt/rocm/.info/version-dev"),
+        ),
+        driver_version=_first_line(Path("/sys/module/amdgpu/version")),
+        dependencies={
+            package: _package_version(package)
+            for package in ("torch", "vllm", "triton", "aiter", "numpy")
+        },
     )
 
 
 def require_gfx1100(hardware: LocalHardware) -> None:
-    if not hardware.exact_gfx1100:
+    require_arch(hardware, TARGET_GFX, label="RX 7900")
+
+
+def require_arch(
+    hardware: LocalHardware,
+    target_arch: str,
+    *,
+    label: str | None = None,
+) -> None:
+    target = str(target_arch).strip().casefold()
+    if not target:
+        raise ValueError("target architecture must be non-empty")
+    if not hardware.matches_target(target):
         detected = ", ".join(hardware.architectures) or "none"
         raise RuntimeError(
-            f"RX 7900 gate failed: expected only gfx1100, detected {detected}"
+            f"{label or target} gate failed: expected only {target}, detected {detected}"
         )
 
 
@@ -215,6 +249,8 @@ def required_vram_gb(text: str) -> float | None:
 def classify_issue(
     issue: dict[str, Any],
     hardware: LocalHardware,
+    *,
+    target_arch: str = TARGET_GFX,
 ) -> GateDecision:
     text = issue_text(issue)
     targets = extract_targets(text)
@@ -241,8 +277,9 @@ def classify_issue(
             f"{hardware.vram_gb:g} GiB"
         )
 
-    has_target = TARGET_GFX in targets
-    other_targets = tuple(target for target in targets if target != TARGET_GFX)
+    target_arch = target_arch.casefold()
+    has_target = target_arch in targets
+    other_targets = tuple(target for target in targets if target != target_arch)
     nvidia_only = bool(NVIDIA_RE.search(text)) and not has_target and (
         bool(NVIDIA_EXCLUSIVE_RE.search(text)) or not AMD_CONTEXT_RE.search(text)
     )
@@ -259,7 +296,7 @@ def classify_issue(
         return GateDecision(
             "multi_arch",
             True,
-            ("gfx1100 is explicitly included with other architectures",),
+            (f"{target_arch} is explicitly included with other architectures",),
             targets,
             required,
         )
@@ -267,7 +304,7 @@ def classify_issue(
         return GateDecision(
             "exact",
             True,
-            ("issue explicitly targets RX 7900/gfx1100",),
+            (f"issue explicitly targets {target_arch}",),
             targets,
             required,
         )
@@ -281,11 +318,14 @@ def classify_issue(
 
 
 def gate_issues(
-    issues: list[dict[str, Any]], hardware: LocalHardware
+    issues: list[dict[str, Any]],
+    hardware: LocalHardware,
+    *,
+    target_arch: str = TARGET_GFX,
 ) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for issue in issues:
-        decision = classify_issue(issue, hardware)
+        decision = classify_issue(issue, hardware, target_arch=target_arch)
         records.append(
             {
                 "repo": issue.get("repository_url") or issue.get("repo"),
@@ -306,11 +346,12 @@ def write_gate_outputs(
     report_path: Path,
     *,
     stage: str,
+    target_arch: str = TARGET_GFX,
 ) -> None:
     payload = {
         "schema_version": "radeon-hardware-gate.v1",
         "stage": stage,
-        "target_architecture": TARGET_GFX,
+        "target_architecture": target_arch,
         "local_hardware": hardware.to_dict(),
         "summary": {
             name: sum(
@@ -328,7 +369,7 @@ def write_gate_outputs(
     )
 
     lines = [
-        "# RX 7900 硬件门禁报告",
+        f"# {target_arch} 硬件门禁报告",
         "",
         f"- 阶段：`{stage}`",
         f"- 本机架构：`{', '.join(hardware.architectures) or '未检测到'}`",
@@ -348,3 +389,21 @@ def write_gate_outputs(
             f"{record.get('title', '')} — {reasons}"
         )
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _first_line(*paths: Path) -> str | None:
+    for path in paths:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if lines and lines[0].strip():
+            return lines[0].strip()[:128]
+    return None
+
+
+def _package_version(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None

@@ -1,0 +1,37 @@
+{
+  "schema_version": "radeon-execution-images.v1",
+  "images": [
+    {
+      "name": "vllm-rocm-gfx94x",
+      "image": "rocm/vllm:rocm7.13.0_gfx94X-dcgpu_ubuntu24.04_py3.13_pytorch_2.10.0_vllm_0.19.1",
+      "repos": ["vllm-project/vllm"],
+      "gfx": ["gfx940", "gfx941", "gfx942"],
+      "rocm": "7.13",
+      "role": "runtime"
+    },
+    {
+      "name": "vllm-rocm-gfx120x",
+      "image": "rocm/vllm:rocm7.13.0_gfx120X-all_ubuntu24.04_py3.13_pytorch_2.10.0_vllm_0.19.1",
+      "repos": ["vllm-project/vllm"],
+      "gfx": ["gfx1200", "gfx1201"],
+      "rocm": "7.13",
+      "role": "runtime"
+    },
+    {
+      "name": "rocm-pytorch-7.2.4",
+      "image": "rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0",
+      "repos": ["ROCm/aiter", "pytorch/pytorch"],
+      "gfx": ["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1200", "gfx1201"],
+      "rocm": "7.2",
+      "role": "build_base"
+    },
+    {
+      "name": "rocm-dev-7.2.4",
+      "image": "rocm/dev-ubuntu-24.04:7.2.4-complete",
+      "repos": ["ROCm/ROCm", "triton-lang/triton"],
+      "gfx": ["gfx90a", "gfx942", "gfx950", "gfx1100", "gfx1101", "gfx1200", "gfx1201"],
+      "rocm": "7.2",
+      "role": "build_base"
+    }
+  ]
+}

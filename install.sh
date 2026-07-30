@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install the seven standalone Radeon skills and terminal CLI.
+# Install the standalone Radeon skill(s) and terminal CLI.
+#
+# By default only the single guided entry point (radeon-issue-fix) is installed;
+# the six per-phase skills are advanced entry points behind --legacy.
 #
 # Each skill is self-contained after install: the shared scripts under
 # shared/scripts/ are copied into every skill's scripts/ directory, so an
@@ -133,7 +136,7 @@ skill_description() {
     gh-publish)
       echo "Module 4b of the GitHub issue-fix pipeline. Use when the user asks to publish a fix, write a PR description, or open a draft pull request for completed work." ;;
     radeon-issue-fix)
-      echo "Standalone RX 7900/gfx1100 Issue-to-Draft-PR workflow. Use for a seven-day single-repository scan, hardware-gated reproduction, isolated implementation and validation, and optional Draft PR." ;;
+      echo "Three-mode AMD/ROCm workflow: multi-repository semantic Reviewer with Cursor Canvas, user-selected local End-to-End solving, and phase-by-phase Interactive Issue-to-Draft-PR." ;;
     *) echo "A thin phase skill for the standalone Radeon issue workflow." ;;
   esac
 }
@@ -189,6 +192,7 @@ install_skill() {
   SKILL_BODY="$(awk '/^---/{if(++c==2){found=1;next}} found' "${DEST_DIR}/SKILL.md")"
   SKILL_BODY_ABS="$(printf '%s\n' "$SKILL_BODY" \
     | sed "s|](INTAKE.md)|](${DEST_DIR}/INTAKE.md)|g" \
+    | sed "s|](INTERACTIVE.md)|](${DEST_DIR}/INTERACTIVE.md)|g" \
     | sed "s|](RUNTIME.md)|](${DEST_DIR}/RUNTIME.md)|g" \
     | sed "s|](README.md)|](${DEST_DIR}/README.md)|g" \
     | sed "s|](phases/|](${DEST_DIR}/phases/|g" \
@@ -270,7 +274,15 @@ echo "Checking the standalone CLI..."
 echo ""
 echo "Next:"
 echo "  export PATH=\"$CLI_BIN_DIR:\$PATH\""
-echo "  radeon-issue configure implement-api"
-echo "  radeon-issue configure validate-api"
+echo "  radeon-issue setup          # guided: GitHub + both models + verification"
+echo ""
+echo "Then choose a mode:"
+echo "  radeon-issue review --preset amd-ai"
+echo "  radeon-issue solve <review-run>"
+echo "  radeon-issue interactive owner/repo --issue N"
+echo ""
+echo "Already know the pieces? Configure them individually instead:"
 echo "  radeon-issue configure github"
-echo "  radeon-issue doctor"
+echo "  radeon-issue configure opencode --role implement"
+echo "  radeon-issue configure opencode --role validate"
+echo "  radeon-issue doctor --mode reviewer"

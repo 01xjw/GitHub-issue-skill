@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import io
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -11,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 
 from radeon_issue.github_api import CommandResult, GitHubCLI  # noqa: E402
-from radeon_issue.llm import RoleClient  # noqa: E402
+from radeon_issue.llm import OpenCodeRoleClient, RoleClient  # noqa: E402
 
 
 class GitHubAndLLMTests(unittest.TestCase):
@@ -99,6 +101,55 @@ class GitHubAndLLMTests(unittest.TestCase):
         traces = list(Path(temp.name).glob("*.json"))
         self.assertEqual(1, len(traces))
         self.assertNotIn("top-secret", traces[0].read_text(encoding="utf-8"))
+
+    def test_opencode_role_client_parses_streamed_json_events(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+
+        class Process:
+            stdout = iter(
+                [
+                    json.dumps(
+                        {
+                            "type": "text",
+                            "sessionID": "session-1",
+                            "part": {"text": '{"answer":"ok"}'},
+                        }
+                    )
+                    + "\n",
+                    json.dumps(
+                        {
+                            "type": "step_finish",
+                            "sessionID": "session-1",
+                            "part": {"tokens": {"input": 10, "output": 3}},
+                        }
+                    )
+                    + "\n",
+                ]
+            )
+            stderr = io.StringIO("")
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                return None
+
+        client = OpenCodeRoleClient(
+            role="validate",
+            model="deepseek/reasoner",
+            family="deepseek",
+            trace_dir=Path(temp.name),
+        )
+        with mock.patch("radeon_issue.llm.shutil.which", return_value="/usr/bin/opencode"):
+            with mock.patch("radeon_issue.llm.subprocess.Popen", return_value=Process()):
+                self.assertEqual(
+                    {"answer": "ok"}, client.call_json(system="review", user="evidence")
+                )
+        trace = next(Path(temp.name).glob("*.json"))
+        payload = json.loads(trace.read_text(encoding="utf-8"))
+        self.assertEqual("opencode", payload["backend"])
+        self.assertEqual("session-1", payload["session_id"])
 
 
 if __name__ == "__main__":

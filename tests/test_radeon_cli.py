@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "shared" / "scripts"))
+
+from radeon_issue.cli import (  # noqa: E402
+    confirm_execution,
+    execution_warnings,
+    role_diagnostics,
+    secret_diagnostic,
+    tool_diagnostics,
+)
+from radeon_issue.config import (  # noqa: E402
+    configure_opencode_profile,
+    configure_profile,
+    load_config,
+    load_secrets,
+    opencode_data_home,
+    required_executables,
+    role_configured,
+)
+
+DIRECT_CONFIG = {
+    "implement_backend": "direct",
+    "implement_endpoint": "https://implement.example/v1",
+    "implement_model": "coder-1",
+    "implement_family": "coder",
+    "implement_api_key_env": "RADEON_ISSUE_IMPLEMENT_API_KEY",
+    "validate_backend": "direct",
+    "validate_endpoint": "https://validate.example/v1",
+    "validate_model": "judge-2",
+    "validate_family": "judge",
+    "validate_api_key_env": "RADEON_ISSUE_VALIDATE_API_KEY",
+}
+DIRECT_SECRETS = {
+    "RADEON_ISSUE_IMPLEMENT_API_KEY": "implement-secret",
+    "RADEON_ISSUE_VALIDATE_API_KEY": "validate-secret",
+}
+
+
+def missing(*absent: str):
+    """A ``shutil.which`` stand-in where the named executables are unavailable."""
+
+    def which(name: str) -> str | None:
+        return None if name in absent else f"/usr/bin/{name}"
+
+    return which
+
+
+class ToolRequirementTests(unittest.TestCase):
+    def test_direct_backend_does_not_require_opencode(self) -> None:
+        self.assertEqual(("git", "gh"), required_executables(DIRECT_CONFIG))
+        results = {
+            item.name: item
+            for item in tool_diagnostics(DIRECT_CONFIG, which=missing("opencode"))
+        }
+        self.assertEqual("skip", results["opencode"].status)
+        self.assertNotIn(
+            "fail", [item.status for item in results.values()],
+            "a direct-API install must not be reported as broken",
+        )
+
+    def test_opencode_backend_requires_opencode(self) -> None:
+        config = dict(DIRECT_CONFIG, implement_backend="opencode")
+        self.assertIn("opencode", required_executables(config))
+        results = {
+            item.name: item
+            for item in tool_diagnostics(config, which=missing("opencode"))
+        }
+        self.assertEqual("fail", results["opencode"].status)
+        self.assertTrue(results["opencode"].fix, "a failure must state the remedy")
+
+    def test_missing_required_tool_reports_a_remedy(self) -> None:
+        results = {
+            item.name: item
+            for item in tool_diagnostics(DIRECT_CONFIG, which=missing("gh"))
+        }
+        self.assertEqual("fail", results["gh"].status)
+        self.assertIn("cli.github.com", results["gh"].fix)
+
+
+class DiagnosticTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.previous = os.environ.get("RADEON_ISSUE_CONFIG_HOME")
+        os.environ["RADEON_ISSUE_CONFIG_HOME"] = self.temp.name
+
+    def tearDown(self) -> None:
+        if self.previous is None:
+            os.environ.pop("RADEON_ISSUE_CONFIG_HOME", None)
+        else:
+            os.environ["RADEON_ISSUE_CONFIG_HOME"] = self.previous
+
+    def test_unconfigured_roles_each_report_their_own_command(self) -> None:
+        results = {item.name: item for item in role_diagnostics({}, {})}
+        for profile in ("implement", "validate"):
+            item = results[f"{profile}-role"]
+            self.assertEqual("fail", item.status)
+            self.assertIn(profile, item.fix)
+        self.assertEqual(
+            "skip",
+            results["role-isolation"].status,
+            "isolation cannot be judged before both roles exist",
+        )
+
+    def test_configured_roles_report_backend_and_isolation(self) -> None:
+        configure_profile(
+            "implement",
+            endpoint="https://implement.example/v1",
+            model="coder-1",
+            family="coder",
+            api_key="implement-secret",
+        )
+        configure_profile(
+            "validate",
+            endpoint="https://validate.example/v1",
+            model="judge-2",
+            family="judge",
+            api_key="validate-secret",
+        )
+        config, secrets = load_config(), load_secrets()
+        results = {item.name: item for item in role_diagnostics(config, secrets)}
+        self.assertEqual("ok", results["implement-role"].status)
+        self.assertIn("direct", results["implement-role"].detail)
+        self.assertIn("coder-1", results["implement-role"].detail)
+        self.assertEqual("ok", results["role-isolation"].status)
+
+    def test_shared_family_is_reported_as_an_isolation_failure(self) -> None:
+        config = dict(DIRECT_CONFIG, validate_family="coder")
+        results = {item.name: item for item in role_diagnostics(config, DIRECT_SECRETS)}
+        self.assertEqual("ok", results["implement-role"].status)
+        self.assertEqual("fail", results["role-isolation"].status)
+        self.assertTrue(results["role-isolation"].fix)
+
+    def test_secret_permissions_are_skipped_for_opencode_only_setups(self) -> None:
+        for role in ("implement", "validate"):
+            auth = opencode_data_home(role) / "opencode" / "auth.json"
+            auth.parent.mkdir(parents=True, exist_ok=True)
+            auth.write_text('{"provider":"configured"}\n', encoding="utf-8")
+        configure_opencode_profile(
+            "implement", model="minimax/coding-model", family="minimax"
+        )
+        configure_opencode_profile(
+            "validate", model="deepseek/reasoner", family="deepseek"
+        )
+        self.assertEqual("skip", secret_diagnostic(load_config()).status)
+
+    def test_missing_direct_secrets_file_is_a_failure_with_a_remedy(self) -> None:
+        result = secret_diagnostic(DIRECT_CONFIG)
+        self.assertEqual("fail", result.status)
+        self.assertTrue(result.fix)
+
+    def test_role_configured_tracks_one_role_at_a_time(self) -> None:
+        configure_profile(
+            "implement",
+            endpoint="https://implement.example/v1",
+            model="coder-1",
+            family="coder",
+            api_key="implement-secret",
+        )
+        config, secrets = load_config(), load_secrets()
+        self.assertTrue(role_configured(config, secrets, "implement"))
+        self.assertFalse(role_configured(config, secrets, "validate"))
+
+
+class ExecutionConfirmationTests(unittest.TestCase):
+    def test_dry_run_has_nothing_to_warn_about(self) -> None:
+        execution = {"execute": False, "backend": "local", "publish": False}
+        self.assertEqual([], execution_warnings(execution))
+        self.assertTrue(confirm_execution(execution))
+
+    def test_local_execution_is_described_in_plain_language(self) -> None:
+        warnings = execution_warnings(
+            {"execute": True, "backend": "local", "publish": False}
+        )
+        self.assertEqual(1, len(warnings))
+        self.assertIn("on this host", warnings[0])
+
+    def test_docker_execution_names_the_image(self) -> None:
+        warnings = execution_warnings(
+            {
+                "execute": True,
+                "backend": "docker",
+                "docker_image": "rocm/dev-ubuntu-24.04",
+                "publish": False,
+            }
+        )
+        self.assertIn("rocm/dev-ubuntu-24.04", warnings[0])
+
+    def test_publishing_is_warned_about_separately(self) -> None:
+        warnings = execution_warnings(
+            {"execute": True, "backend": "local", "publish": True}
+        )
+        self.assertEqual(2, len(warnings))
+        self.assertIn("Draft PR", warnings[1])
+
+    def test_assume_yes_skips_the_prompt(self) -> None:
+        execution = {"execute": True, "backend": "local", "publish": True}
+        self.assertTrue(confirm_execution(execution, assume_yes=True))
+
+    def test_non_interactive_callers_are_never_prompted(self) -> None:
+        """Scripted and CI runs must keep behaving exactly as their flags say."""
+        execution = {"execute": True, "backend": "local", "publish": True}
+        self.assertFalse(sys.stdin.isatty(), "precondition for this test")
+        self.assertTrue(confirm_execution(execution))
+
+
+if __name__ == "__main__":
+    unittest.main()

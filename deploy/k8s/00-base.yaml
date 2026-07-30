@@ -1,0 +1,95 @@
+# Namespace, scoped identity, storage, and test fixtures.
+#   kubectl apply -f deploy/k8s/00-base.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radeon-issue
+---
+# The workflow itself needs no Kubernetes API access, so pods below run with
+# automountServiceAccountToken: false. This identity is deliberately limited to
+# what a future in-cluster execution backend would need: no pods/exec, no
+# secrets, no nodes, nothing cluster-scoped.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radeon-issue-runner
+  namespace: radeon-issue
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radeon-issue-runner
+  namespace: radeon-issue
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radeon-issue-runner
+  namespace: radeon-issue
+subjects:
+  - kind: ServiceAccount
+    name: radeon-issue-runner
+    namespace: radeon-issue
+roleRef:
+  kind: Role
+  name: radeon-issue-runner
+  apiGroup: rbac.authorization.k8s.io
+---
+# Holds config, gh credentials, and run artifacts so results survive pod
+# deletion. The workflow writes full logs and every phase artifact here.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: radeon-issue-work
+  namespace: radeon-issue
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+# TEST FIXTURE ONLY.
+#
+# The workflow refuses to run unless the local architecture is exactly gfx1100.
+# detect_local_hardware() falls back to parsing `rocminfo` when
+# /sys/class/kfd/kfd/topology/nodes is absent, which is the case in a pod without
+# GPU passthrough. Putting this script on PATH therefore satisfies the gate
+# without mounting over /sys and without changing any code.
+#
+# Results produced this way are NOT valid gfx1100 evidence. Never combine this
+# with --publish.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: radeon-issue-fake-gpu
+  namespace: radeon-issue
+data:
+  rocminfo: |
+    #!/bin/sh
+    # Minimal stand-in; only the gfx target is parsed.
+    echo "  Name:                    gfx1100"
+    echo "  Marketing Name:          AMD Radeon RX 7900 XTX"
+---
+# Fill in before applying, or create it from literals:
+#   kubectl -n radeon-issue create secret generic radeon-issue-credentials \
+#     --from-literal=GITHUB_TOKEN=... \
+#     --from-literal=IMPLEMENT_API_KEY=... \
+#     --from-literal=VALIDATE_API_KEY=...
+apiVersion: v1
+kind: Secret
+metadata:
+  name: radeon-issue-credentials
+  namespace: radeon-issue
+type: Opaque
+stringData:
+  GITHUB_TOKEN: ""
+  IMPLEMENT_API_KEY: ""
+  VALIDATE_API_KEY: ""

@@ -24,6 +24,24 @@ PHASES: tuple[tuple[str, str], ...] = (
 PHASE_NAMES = tuple(name for name, _ in PHASES)
 PHASE_DIRS = dict(PHASES)
 
+REVIEW_PHASES: tuple[tuple[str, str], ...] = (
+    ("collect", "00-collect"),
+    ("classify", "01-classify"),
+    ("report", "02-report"),
+)
+END_TO_END_PHASES: tuple[tuple[str, str], ...] = (
+    ("eligibility", "00-eligibility"),
+    ("selection", "01-selection"),
+    ("solve", "02-solve"),
+    ("report", "03-report"),
+)
+MODE_PHASES: dict[str, tuple[tuple[str, str], ...]] = {
+    "issue": PHASES,
+    "interactive": PHASES,
+    "reviewer": REVIEW_PHASES,
+    "end_to_end": END_TO_END_PHASES,
+}
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -38,13 +56,20 @@ def _safe(value: str) -> str:
 
 
 def atomic_write_json(path: Path, payload: Any, *, mode: int = 0o600) -> None:
+    atomic_write_text(
+        path,
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        mode=mode,
+    )
+
+
+def atomic_write_text(path: Path, text: str, *, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(temp, mode)
@@ -83,25 +108,47 @@ class RunState:
     @classmethod
     def create(
         cls,
-        repo: str,
+        repo: str | None,
         *,
+        mode: str = "issue",
+        repos: list[str] | tuple[str, ...] | None = None,
         days: int = 7,
         parent: Path | None = None,
         run_dir: Path | None = None,
         config: dict[str, Any] | None = None,
     ) -> "RunState":
-        if run_dir is None:
-            owner, name = repo.split("/", 1)
-            run_dir = (parent or Path.cwd()) / (
-                f"radeon_issue_{_safe(owner)}__{_safe(name)}_{_stamp()}"
+        if mode not in MODE_PHASES:
+            raise ValueError(
+                f"unknown run mode {mode!r}; choose from {', '.join(MODE_PHASES)}"
             )
+        selected_phases = MODE_PHASES[mode]
+        phase_names = tuple(name for name, _ in selected_phases)
+        phase_dirs = dict(selected_phases)
+        repo_values = list(dict.fromkeys(str(value).strip() for value in (repos or []) if str(value).strip()))
+        if repo and repo not in repo_values:
+            repo_values.insert(0, repo)
+        if not repo and len(repo_values) == 1:
+            repo = repo_values[0]
+        if mode in {"issue", "interactive"} and not repo:
+            raise ValueError(f"{mode} mode requires one repository")
+        if run_dir is None:
+            if mode in {"issue", "interactive"}:
+                assert repo is not None
+                owner, name = repo.split("/", 1)
+                prefix = "radeon_interactive" if mode == "interactive" else "radeon_issue"
+                name_part = f"{_safe(owner)}__{_safe(name)}"
+            elif mode == "reviewer":
+                prefix, name_part = "radeon_review", f"{len(repo_values)}repos"
+            else:
+                prefix, name_part = "radeon_solve", f"{len(repo_values)}issues"
+            run_dir = (parent or Path.cwd()) / f"{prefix}_{name_part}_{_stamp()}"
         state = cls(run_dir.expanduser().resolve())
         state.path.mkdir(parents=True, exist_ok=True)
         state.logs_dir.mkdir(exist_ok=True)
         (state.path / "llm-traces" / "implement").mkdir(parents=True, exist_ok=True)
         (state.path / "llm-traces" / "validate").mkdir(parents=True, exist_ok=True)
         (state.path / "report").mkdir(exist_ok=True)
-        for _, directory in PHASES:
+        for _, directory in selected_phases:
             (state.path / "phases" / directory).mkdir(parents=True, exist_ok=True)
 
         existing = read_json(state.config_path, {})
@@ -109,6 +156,10 @@ class RunState:
             **existing,
             "schema_version": "radeon-run-config.v1",
             "repo": repo,
+            "repos": repo_values,
+            "mode": mode,
+            "phase_order": list(phase_names),
+            "phase_dirs": phase_dirs,
             "days": days,
             "run_dir": str(state.path),
             "created_at": existing.get("created_at", utc_now()),
@@ -122,12 +173,15 @@ class RunState:
                 {
                     "schema_version": "radeon-progress.v1",
                     "repo": repo,
+                    "repos": repo_values,
+                    "mode": mode,
+                    "phase_order": list(phase_names),
                     "status": "idle",
                     "current_phase": None,
                     "phases_completed": [],
                     "phases": {
                         name: {"status": "pending", "attempts": []}
-                        for name in PHASE_NAMES
+                        for name in phase_names
                     },
                     "updated_at": utc_now(),
                 },
@@ -138,6 +192,8 @@ class RunState:
                 {
                     "schema_version": "radeon-state.v1",
                     "repo": repo,
+                    "repos": repo_values,
+                    "mode": mode,
                     "run_dir": str(state.path),
                     "selected_issue": None,
                     "checkout": None,
@@ -171,13 +227,45 @@ class RunState:
         payload.update(values)
         atomic_write_json(self.config_path, payload)
 
+    @property
+    def mode(self) -> str:
+        return str(self.config.get("mode") or "issue")
+
+    @property
+    def phase_names(self) -> tuple[str, ...]:
+        configured = self.config.get("phase_order")
+        if isinstance(configured, list) and configured and all(
+            isinstance(name, str) and name for name in configured
+        ):
+            return tuple(configured)
+        progress_order = self.progress.get("phase_order")
+        if isinstance(progress_order, list) and progress_order:
+            return tuple(str(name) for name in progress_order)
+        return PHASE_NAMES
+
+    @property
+    def phase_dirs(self) -> dict[str, str]:
+        configured = self.config.get("phase_dirs")
+        if isinstance(configured, dict):
+            result = {
+                str(name): str(directory)
+                for name, directory in configured.items()
+                if str(name) and str(directory)
+            }
+            if set(self.phase_names) <= set(result):
+                return result
+        if self.mode in MODE_PHASES:
+            return dict(MODE_PHASES[self.mode])
+        return dict(PHASE_DIRS)
+
     def phase_dir(self, phase: str) -> Path:
-        if phase not in PHASE_DIRS:
+        directories = self.phase_dirs
+        if phase not in directories:
             raise ValueError(f"unknown phase {phase!r}")
-        return self.path / "phases" / PHASE_DIRS[phase]
+        return self.path / "phases" / directories[phase]
 
     def log_path(self, phase: str) -> Path:
-        index = PHASE_NAMES.index(phase)
+        index = self.phase_names.index(phase)
         return self.logs_dir / f"phase_{index}_{phase}.log"
 
     def phase_start(self, phase: str) -> dict[str, Any]:
@@ -240,7 +328,7 @@ class RunState:
         )
         completed = [
             name
-            for name in PHASE_NAMES
+            for name in self.phase_names
             if progress["phases"][name]["status"] in {"done", "skipped"}
         ]
         progress.update(
@@ -286,18 +374,19 @@ class RunState:
         atomic_write_json(self.state_path, payload)
 
     def rewind(self, phase: str) -> None:
-        if phase not in PHASE_NAMES:
+        phase_names = self.phase_names
+        if phase not in phase_names:
             raise ValueError(
-                f"unknown phase {phase!r}; choose from {', '.join(PHASE_NAMES)}"
+                f"unknown phase {phase!r}; choose from {', '.join(phase_names)}"
             )
         progress = self.progress
-        start = PHASE_NAMES.index(phase)
-        for name in PHASE_NAMES[start:]:
+        start = phase_names.index(phase)
+        for name in phase_names[start:]:
             progress["phases"][name]["status"] = "pending"
             progress["phases"][name].pop("result", None)
         progress["phases_completed"] = [
             name
-            for name in PHASE_NAMES[:start]
+            for name in phase_names[:start]
             if progress["phases"][name]["status"] in {"done", "skipped"}
         ]
         progress.update(
@@ -311,17 +400,18 @@ class RunState:
         self._history("rewind", from_phase=phase)
 
     def next_phase(self, from_phase: str | None = None) -> str | None:
+        phase_names = self.phase_names
         if from_phase:
-            if from_phase not in PHASE_NAMES:
+            if from_phase not in phase_names:
                 raise ValueError(
-                    f"unknown phase {from_phase!r}; choose from {', '.join(PHASE_NAMES)}"
+                    f"unknown phase {from_phase!r}; choose from {', '.join(phase_names)}"
                 )
             return from_phase
         progress = self.progress
         current = progress.get("current_phase")
-        if progress.get("status") == "failed" and current in PHASE_NAMES:
+        if progress.get("status") == "failed" and current in phase_names:
             return str(current)
-        for name in PHASE_NAMES:
+        for name in phase_names:
             if progress["phases"][name]["status"] not in {"done", "skipped"}:
                 return name
         return None

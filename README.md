@@ -1,20 +1,23 @@
 # Radeon Issue Agent
 
-面向 **Radeon RX 7900 XT/XTX（gfx1100）** 的轻量、独立
-Issue-to-Draft-PR 工作流。
+面向 AMD/ROCm 生态的轻量、独立三模式 GitHub Issue 工作流：
 
-它从终端接收一个 `owner/repo`，默认扫描最近 7 天新建的 open Issue，执行
-RX 7900 硬件门禁、代码定位、复现、修复方案、结构化修改、独立验证，并在证据
-完整且用户明确允许时，把新分支推到个人 fork 后创建 Draft PR。
+- **Reviewer**：硬件无关的多仓语义审查，输出 JSON、Markdown 和 Cursor Canvas。
+- **End-to-End**：在审查结果上叠加本机 GPU 资格，用户选择后解决可复现项，
+  难题或本机不可复现项只生成明确的未验证建议。
+- **Interactive**：用户指定 Issue，像 vibe coding 一样逐阶段确认、补充、修改、
+  验证并在证据完整时打开 Draft PR。
 
 本仓库包含完整实现，不依赖另一套服务或流水线。
 
 ## 特性
 
-- 单仓库、精确 UTC 7 天 `created_at` 窗口，不回退到内置白名单。
-- 启动时严格要求本机 AMD 架构为 `gfx1100`。
-- Screen 与 Locate 双重硬件门禁：`exact`、`generic`、`multi_arch`、
-  `rejected`。
+- Reviewer 支持内置仓库 preset 与用户提供的多个 `owner/repo`，按精确 UTC
+  `created_at` 窗口采集。
+- Reviewer 不读取本机 GPU；语义分类与本机 eligibility 是两份独立契约。
+- End-to-End / Interactive 参数化检测当前 AMD gfx，不再全局硬编码 `gfx1100`。
+- Bug / Feature-Gap / Feature-New 分类，带逐字证据、难度、价值、风险和
+  accepted/deferred/dropped 决策。
 - 修改与验证使用两套强制隔离的 endpoint、model、family、API key。
 - API key 只存于权限 `0600` 的本地 secrets 文件，不写日志、YAML 或运行产物。
 - 精确 `old_string → new_string` 结构化编辑，路径越界和歧义匹配直接失败。
@@ -26,11 +29,12 @@ RX 7900 硬件门禁、代码定位、复现、修复方案、结构化修改、
 
 ## 适用边界
 
-这是一个有意收窄的工具：
+这是一个单机、单用户、顺序执行的 Skill：
 
-- 只支持 Linux 单机上的 RX 7900 / `gfx1100`。
-- Issue 若只针对其他 AMD gfx、NVIDIA、非 Linux、多节点、多 GPU，或显存需求
-  超过本机，门禁会拒绝。
+- Reviewer 可在无 GPU 环境运行。
+- End-to-End 只自动解决当前 Linux AMD GPU/拓扑真实可复现且用户明确选择的
+  Issue；其余只生成 `unverified` advisory plan。
+- Interactive 一次处理一个 Issue。
 - 默认 dry-run；只有 `--execute` 才运行第三方仓库中的复现/测试命令。
 - 只有完整证据得到 `fix_confirmed=true`，`--publish` 才能创建 Draft PR。
 
@@ -41,11 +45,16 @@ RX 7900 硬件门禁、代码定位、复现、修复方案、结构化修改、
 - Python 3.11+
 - `git`
 - [GitHub CLI (`gh`)](https://cli.github.com/)
-- ROCm 可见的 RX 7900（KFD/`rocminfo` 能检测为 `gfx1100`）
-- 两个 OpenAI-compatible Chat Completions API
+- Reviewer 不需要 GPU；End-to-End/Interactive 真实执行需要 KFD/`rocminfo`
+  可检测的 AMD GPU
+- 两套相互独立的模型凭据：两个 OpenCode provider/auth（推荐），或两个
+  OpenAI-compatible API
 
 可选：
 
+- [OpenCode](https://opencode.ai/) 1.3+：用于 Skill 交互宿主和推荐的角色模型
+  后端。**不装也能用**——`radeon-issue` CLI 在 direct API 后端下完全独立运行，
+  `doctor` 只在确实使用 OpenCode 后端时才要求它。
 - Docker（隔离执行第三方复现与测试）
 - `rocminfo`、`rocm-smi`（KFD sysfs 不可用时辅助检测）
 
@@ -73,12 +82,6 @@ export PATH="$HOME/.local/bin:$PATH"
 ./install.sh --link
 ```
 
-默认安装 CLI 与主入口 `radeon-issue-fix`。如需六个分阶段 Skill：
-
-```bash
-./install.sh --legacy
-```
-
 安装内容：
 
 - `~/.local/bin/radeon-issue`
@@ -87,9 +90,147 @@ export PATH="$HOME/.local/bin:$PATH"
 - `~/.cursor/skills/<name>/`
 - `~/.cursor/rules/<name>.mdc`
 
-## 快速开始
+## 快速开始（首次使用）
 
-### 1. 配置两套 API
+三步即可，全程不需要理解 backend、family 或阶段参数：
+
+```bash
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+radeon-issue setup
+```
+
+`radeon-issue setup` 是引导式配置，它会：
+
+1. 检查 `git` / `gh`，缺少时直接给出安装方式；
+2. 检测 GitHub 是否已登录，未登录时代为执行 `gh auth login`；
+3. 自动选择模型后端——装了 OpenCode 就用 OpenCode 登录，否则用直连 API；
+4. 依次配置 Implement 和 Validate 两个角色，已配置的会先询问再覆盖；
+5. 最后自动运行 `doctor`，失败项会附上应执行的命令。
+
+配置完成后选择模式：
+
+```bash
+# Reviewer：内置仓库 + 用户仓库；不使用 GPU，不执行仓库代码
+radeon-issue review --preset amd-ai --repo owner/repo
+
+# End-to-End：先查看本机资格，再选择 Issue
+radeon-issue solve <review-run>
+radeon-issue solve <review-run> --select owner/repo#123 --execute
+
+# Interactive：指定 Issue，每阶段暂停
+radeon-issue interactive owner/repo --issue 123
+radeon-issue step <run-dir>
+radeon-issue approve <run-dir>
+```
+
+Reviewer 总会输出 `<run-dir>/report/review-report.v1.json` 与
+`review-report.md`；Cursor Skill 会从同一 JSON 额外生成 Canvas。需要真正复现或
+发 PR 时才加 `--execute` / `--publish`；两者都会先说明将要发生什么并请求确认。
+
+想跳过提问、直接指定后端：
+
+```bash
+radeon-issue setup --backend opencode
+radeon-issue setup --backend direct
+```
+
+`setup` 需要交互式终端。CI 或脚本请改用下面的分步配置命令。
+
+## 分步配置（进阶）
+
+### 推荐：通过 OpenCode 配置两个角色
+
+每个角色执行一次独立的 `opencode auth login`：
+
+```bash
+radeon-issue configure opencode --role implement
+radeon-issue configure opencode --role validate
+```
+
+配置时会现场显示该独立认证目录可用的模型，并提示：
+
+- **Implement**：选择强代码理解、长上下文和结构化修改能力，例如 DeepSeek
+  Coder、MiniMax coding、GPT/Claude coding 类模型；
+- **Validate**：选择独立推理和代码审查能力，且 provider 与 model family 必须和
+  Implement 不同。
+
+两个角色分别使用：
+
+```text
+~/.config/radeon-issue/opencode-implement/
+~/.config/radeon-issue/opencode-validate/
+```
+
+其中 auth、session 和 SQLite 数据完全分开。即使外层正在运行 OpenCode，内部两个角色
+也不会共用登录身份或锁同一个数据库。
+
+非交互配置：
+
+```bash
+radeon-issue configure opencode \
+  --role implement \
+  --model minimax/<coding-model> \
+  --family minimax
+
+radeon-issue configure opencode \
+  --role validate \
+  --model deepseek/<reasoning-model> \
+  --family deepseek
+```
+
+如果独立 auth 已完成，可追加 `--skip-login`。
+
+### 通过 OpenCode 实时运行整个 Skill
+
+先为外层交互 Agent 登录并选择可用模型：
+
+```bash
+opencode auth login
+opencode models
+```
+
+交互模式：
+
+```bash
+cd GitHub-issue-skill
+opencode
+```
+
+然后输入：
+
+```text
+Use radeon-issue-fix for vllm-project/vllm.
+Run the RX7900 workflow, stream every phase, and stop for required confirmations.
+```
+
+单命令实时运行：
+
+```bash
+radeon-issue opencode-run vllm-project/vllm \
+  --model <outer-provider>/<outer-model> \
+  --execute
+```
+
+允许最终 Draft PR：
+
+```bash
+radeon-issue opencode-run owner/repo \
+  --model <outer-provider>/<outer-model> \
+  --execute \
+  --publish
+```
+
+外层 OpenCode 负责 Skill 交互、问题确认和实时阶段展示；内部 Implement/Validate
+调用使用各自隔离的 OpenCode auth store。
+
+项目内的 [`.opencode/opencode.jsonc`](.opencode/opencode.jsonc) 允许加载 Skill、
+提问和读取，但直接编辑文件被禁止；代码修改只能通过 `radeon-issue` 的结构化 patch
+门禁完成。
+
+### 兼容：直接 API 配置
+
+#### 配置 Implement / Validate API
 
 ```bash
 radeon-issue configure implement-api
@@ -111,7 +252,7 @@ printf '%s\n' "$IMPLEMENT_KEY" | \
 Validate 必须使用不同的 endpoint、model、family 和真实 key 值；任一相同都会
 拒绝保存或启动。
 
-### 2. 配置 GitHub
+### 配置 GitHub
 
 推荐浏览器/device flow：
 
@@ -127,16 +268,27 @@ printf '%s\n' "$GITHUB_TOKEN" | radeon-issue configure github --token-stdin
 
 token 交给 `gh` 的 credential store，本工具不会复制到自身配置。
 
-### 3. 自检
+### 环境自检
 
 ```bash
 radeon-issue doctor
 ```
 
-自检会验证双 API 隔离、secrets 权限、`git`/`gh`、`gh api user` 和本机
-`gfx1100`。输出不会显示 key 或 key hash。
+自检按模式输出所需角色、跨角色隔离、secrets 权限、`git` / `gh` /
+`opencode`、`gh api user` 和本机 AMD GPU。Reviewer 模式会跳过 GPU 与 Validate：
 
-### 4. 运行
+```bash
+radeon-issue doctor --mode reviewer
+radeon-issue doctor --mode end-to-end
+radeon-issue doctor --mode interactive
+```
+
+- 每个失败项都会在末尾的 **Next steps** 中给出应执行的命令。
+- `opencode` 只在确实有角色使用 OpenCode 后端时才是必需项；纯 direct API 配置下
+  显示为 `SKIP`，不会把可用的环境判为 NOT READY。
+- 输出不会显示 key 或 key hash。
+
+### 直接运行 CLI
 
 安全的 dry-run：
 
@@ -219,14 +371,14 @@ radeon-issue resume <run-dir> --from-phase validate --stop-after validate
 radeon-issue CLI
 ├── secure config + role isolation
 ├── GitHub CLI adapter
-├── gfx1100 detector + issue hardware gate
-├── atomic run state
-├── structured patch/test runner
-├── Implement OpenAI-compatible client
-├── independent Validate client
-└── nine-phase pipeline
-    preflight → scan → screen → locate → reproduce
-              → plan → implement → validate → publish/report
+├── ReviewerPipeline → JSON / Markdown / Cursor Canvas
+├── EndToEndCoordinator → eligibility → selection → child runs/advisories
+├── InteractiveSession → gate / supplement / edit / approve / rewind
+├── multi-gfx hardware inventory + GPU requirements
+├── atomic mode-aware RunState
+├── structured patch / static check / build / test runner
+└── IssuePipeline
+    preflight → locate → reproduce → plan → implement → validate → publish
 ```
 
 角色边界：
@@ -234,7 +386,8 @@ radeon-issue CLI
 - **Implement API**：只负责 Plan 与 Implement。
 - **Validate API**：使用新上下文，只读取 diff、基线、修复后结果、测试和环境
   证据；只能解释确定性判定，不能修改 `fix_confirmed`。
-- **Screen/Locate/发布文案**：确定性本地逻辑和证据模板，不引入第三套模型。
+- **Reviewer**：确定性筛选优先；低置信度分类复用 Implement，但必须逐字证据
+  grounding，失败即回退确定性结果。
 
 ## 配置与秘密
 
@@ -248,6 +401,28 @@ radeon-issue CLI
 非秘密模型标识，不包含任何 key 值或派生 hash。
 
 ## 运行产物
+
+Reviewer：
+
+```text
+radeon_review_<n>repos_<timestamp>/
+├── phases/{00-collect,01-classify,02-report}/
+├── report/review-report.v1.json
+└── report/review-report.md
+```
+
+End-to-End 父 run：
+
+```text
+radeon_solve_<n>issues_<timestamp>/
+├── phases/00-eligibility/local-eligibility.v1.json
+├── phases/01-selection/selection.v1.json
+├── phases/02-solve/{solve-batch.v1.json,advisories/}
+├── children/<one independent Issue run per selection>/
+└── report/solve-report.md
+```
+
+单 Issue / Interactive：
 
 ```text
 radeon_issue_<owner>__<repo>_<timestamp>/
@@ -276,12 +451,12 @@ radeon_issue_<owner>__<repo>_<timestamp>/
 
 ## 硬件门禁
 
-- `exact`：Issue 明确包含 RX 7900 / XT / XTX / `gfx1100`。
-- `generic`：未指定卡型，且没有不兼容 OS、拓扑或显存证据。
-- `multi_arch`：明确包含 `gfx1100` 和其他架构；允许继续，但 Locate 再检查。
-- `rejected`：其他 AMD gfx、NVIDIA-only、非 Linux、多节点、多 GPU、超显存。
-
-门禁结果同时写入 JSON 与中文 Markdown，拒绝原因不会丢失。
+- Reviewer：完全硬件无关，只提取 Issue 声明的 AMD/ROCm 目标。
+- End-to-End：`gpu_requirements` 区分 packaging/import/config/API/build/device
+  runtime、单卡/多卡/多节点及 validation 类型，并与本机所有 gfx 比较。
+- `ready_to_reproduce` 才能在用户确认后进入 IssuePipeline。
+- hard 或本机不可复现项进入 `plan_only`，只生成明确 `unverified` 的 advisory。
+- 原有 `radeon-issue run` 保留 gfx1100 门禁，作为向后兼容入口。
 
 ## 安全模型
 
@@ -293,11 +468,13 @@ radeon_issue_<owner>__<repo>_<timestamp>/
 6. GitHub 发布需要显式 `--publish` 和 `fix_confirmed=true`。
 7. 不 force push，不覆盖现有分支，不推 upstream。
 
-## 七个 Skill
+## Skill 列表
+
+默认只安装第一个；其余六个是 legacy/进阶入口，需要 `./install.sh --legacy`。
 
 | Skill | 范围 |
 |---|---|
-| `radeon-issue-fix` | 全流程单入口 |
+| `radeon-issue-fix` | 全流程单入口（默认安装） |
 | `gh-screen` | Preflight / Scan / Screen |
 | `gh-locate` | Locate / Reproduce |
 | `gh-fix-plan` | Plan |
@@ -314,7 +491,7 @@ radeon_issue_<owner>__<repo>_<timestamp>/
 - Locate 是轻量关键词/符号/路径排序，不是完整 AST 或跨语言调用图。
 - 自动复现只接受有限的安全命令入口；复杂步骤需要人工整理后重跑。
 - OpenAI-compatible 网关必须支持 `/chat/completions`。
-- Docker 镜像、ROCm 用户态依赖和目标仓库依赖由使用者准备。
+- End-to-End 内置小型 JSON 镜像目录并解析实际 digest；未命中时仍需用户提供镜像。
 - PR 发布尚不自动解释每个仓库的全部贡献政策；创建的是 Draft，必须人工审查。
 
 ## 开发

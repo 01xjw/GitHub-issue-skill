@@ -1,6 +1,6 @@
 ---
 name: radeon-issue-fix
-description: "Run a standalone RX 7900/gfx1100 workflow that scans one GitHub repository, gates recent issues by local hardware, locates and reproduces a bug, plans and applies structured edits, independently validates evidence with a separate model, and optionally opens a Draft PR. Use when asked to solve a recent Radeon RX 7900 issue end to end."
+description: "Review AMD/ROCm GitHub issues across built-in or user repositories, solve selected issues on the local Radeon environment, or guide one user-specified issue phase by phase through a verified Draft PR. Use for Reviewer, End-to-End, and Interactive issue workflows."
 compatibility: claude-code, opencode, cursor
 metadata:
   workflow: radeon-issue
@@ -8,24 +8,59 @@ metadata:
   distribution: standalone
 ---
 
-# Radeon Issue Fix
+# Radeon Issue Workflow
 
-This is the single guided entry point for the local `radeon-issue` engine. It
-handles one explicit `owner/repo`, defaults to issues created in the last seven
-days, and runs only when the local AMD architecture is exactly `gfx1100`.
+This is the single guided entry point for three modes backed by the same
+deterministic `radeon-issue` engine.
 
-## Pipeline
+## Modes
+
+1. **Reviewer** — hardware-independent semantic review across a built-in preset
+   and/or explicit `owner/repo` values. It classifies AMD/ROCm relevance,
+   bug/feature-gap/feature-new, difficulty, value and risk. The engine always
+   writes `review-report.v1.json` plus Markdown. In Cursor, additionally render
+   that JSON as a Canvas report with summary statistics and a filterable table.
+2. **End-to-End** — consumes a Reviewer report, detects the current AMD GPU and
+   annotates each row with local eligibility. The user chooses one or more
+   Issues. Eligible bounded work gets one isolated Issue run; hard or locally
+   unavailable work gets an explicitly unverified advisory plan and can never
+   produce a patch or PR.
+3. **Interactive** — the user supplies one Issue. Run Locate through Publish one
+   phase at a time, show a review gate after each phase, and accept approve,
+   structured supplement/edit, reject, or rewind. The outer host never edits
+   files itself.
+
+The Issue pipeline remains:
 
 ```text
-0 preflight → 1 scan → 2 screen → 3 locate → 4 reproduce
-→ 5 plan → 6 implement → 7 validate → 8 publish/report
+preflight → scan/screen or supplied issue → locate → reproduce
+→ plan → implement → validate → publish/report
 ```
+
+## Beginner path
+
+Assume the user has never run this workflow. Do not ask them to choose a
+backend, model family, or phase boundary unless they raise it first.
+
+1. Ask for the mode first. If `radeon-issue doctor --mode <mode>` reports
+   anything unconfigured, tell them to run
+   `radeon-issue setup` — one guided command covering GitHub, both models, and
+   verification. Never ask for a key or token in chat.
+2. Reviewer is always non-executing. End-to-End first reports eligibility and
+   waits for explicit Issue selection. Interactive advances one gate at a time.
+3. Default every solving path to dry-run. Never silently clone/execute/modify.
+4. Explain `--execute` and `--publish` by what they do, not by their names:
+   `--execute` runs commands taken from the issue on this machine, and
+   `--publish` can push a branch to their fork and open a Draft PR.
+5. Before any executing run, restate the effect in one sentence and get an
+   explicit yes. The CLI also confirms, so a hesitant answer costs nothing.
+6. Report failures as cause plus next command, never as a raw field name.
 
 ## Hard constraints
 
-1. The local startup gate must detect `gfx1100`; another AMD architecture is a
-   hard failure, not a warning.
-2. The user names exactly one repository. There is no whitelist fallback.
+1. Reviewer never uses local GPU availability as classification evidence.
+2. End-to-End eligibility is a separate artifact; it never mutates the portable
+   semantic review record.
 3. Implement and Validate use different endpoints, models, model families, and
    API key values. The validator receives evidence, never implementer context.
 4. API keys never appear in YAML, logs, traces, run artifacts, or command lines.
@@ -33,12 +68,19 @@ days, and runs only when the local AMD architecture is exactly `gfx1100`.
    requires `--publish` and deterministic `fix_confirmed=true`.
 6. No token-bearing Git remote URL, force push, or upstream push is allowed.
 7. Every phase writes an atomic result, full logs, progress, and history.
+8. An advisory plan is always `unverified`, cannot feed Implement, and cannot
+   publish.
+9. Cursor Canvas is a rendering of `review-report.v1.json`, not the source of
+   truth. Non-Cursor hosts must present the Markdown fallback.
 
 ## Guided intake
 
 Read [INTAKE.md](INTAKE.md), then [RUNTIME.md](RUNTIME.md). Ask all Round 1
 questions together, print the plan summary, and obtain confirmation before
 starting.
+
+For Interactive mode, additionally follow
+[INTERACTIVE.md](INTERACTIVE.md) for the pause/review/action loop.
 
 ## Status contract
 
@@ -49,6 +91,25 @@ starting.
 - Update `progress.json`, `state.json`, and `phases/<phase>/result.json`
   atomically.
 - Resume with `radeon-issue resume <run-dir>` or rewind with `--from-phase`.
+- Interactive sessions additionally report
+  `awaiting_input | running | paused_for_review | blocked | done | aborted`.
+
+## Reviewer Canvas contract
+
+When running in Cursor, read the generated `review-report.v1.json` and create a
+single Canvas that includes:
+
+- Total reviewed, accepted/deferred/dropped, issue types and difficulty counts.
+- Repository completeness and collection errors.
+- A table with repo/Issue link, classification, confidence/source, difficulty,
+  value/risk/priority, decision and evidence.
+- Clear indication when a classification fell back from an ungrounded LLM
+  answer.
+
+Do not omit JSON/Markdown output, and do not generate a Canvas on OpenCode or
+Claude Code where the managed Cursor Canvas surface is unavailable.
+Follow the exact standalone rendering contract in
+[REVIEWER_CANVAS.md](references/REVIEWER_CANVAS.md).
 
 ## Phase references
 
@@ -65,16 +126,30 @@ starting.
 ## Terminal engine
 
 ```bash
-radeon-issue doctor
-radeon-issue run owner/repo --days 7
+radeon-issue setup
+radeon-issue doctor --mode reviewer
+radeon-issue review --preset amd-ai --repo owner/repo
+radeon-issue solve <review-run> --select owner/repo#123
+radeon-issue interactive owner/repo --issue 123
+radeon-issue step <interactive-run>
+radeon-issue approve <interactive-run>
+radeon-issue run owner/repo --days 7  # legacy compatibility
 radeon-issue resume ./radeon_issue_owner__repo_<timestamp>
 radeon-issue resume <run-dir> --from-phase reproduce
+radeon-issue opencode-run owner/repo --model <provider>/<model> --execute
 ```
+
+When this Skill is loaded by OpenCode, the outer OpenCode session handles the
+guided conversation and streams phase status. Internal Implement and Validate
+calls use separate role-specific OpenCode auth/data directories, so they do not
+share credentials, sessions, or the outer session database.
 
 ## Terminal outcome
 
-Phase 8 is terminal. Report the run directory, `fix_confirmed`, Draft PR URL (if
-created), final report path, and any limitation that kept evidence incomplete.
+Reviewer reports JSON/Markdown and, on Cursor, a Canvas. End-to-End reports
+eligibility, selected child runs and advisory refs. Interactive reports the
+current gate until terminal, then the run directory, `fix_confirmed`, Draft PR
+URL (if created), final report path, and any incomplete evidence.
 
 ## First-turn rule
 

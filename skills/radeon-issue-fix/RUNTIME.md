@@ -6,16 +6,24 @@ Read after intake and before executing a phase.
 
 | Variable | Default | Source |
 |---|---|---|
-| `REPO` | required | one `owner/repo` from intake |
+| `MODE` | required | `reviewer`, `end-to-end`, or `interactive` |
+| `REPOS` | mode-dependent | reviewer preset and/or explicit repositories |
+| `REPO` | mode-dependent | one `owner/repo` for an Issue run |
+| `ISSUE` | mode-dependent | one Issue number for interactive |
+| `REVIEW_RUN` | mode-dependent | reviewer run/report for end-to-end |
 | `DAYS` | `7` | intake |
 | `RUN_DIR` | timestamped | `radeon_issue_<owner>__<repo>_<timestamp>` |
 | `FROM_PHASE` | empty | optional rewind point |
 | `STOP_AFTER` | empty | optional thin-skill boundary |
 | `EXECUTE` | `0` | explicit `--execute` only |
 | `BACKEND` | `local` | `local` or `docker` |
-| `DOCKER_IMAGE` | empty | required for Docker execution |
+| `DOCKER_IMAGE` | auto-match or explicit | Docker execution |
+| `REPEAT` | `1` | flaky reproduction attempts |
 | `PUBLISH` | `0` | explicit `--publish` only |
 | `TIMEOUT` | `900` | command wall-clock seconds |
+| `LLM_BACKEND` | `opencode` | recommended; `direct` remains compatible |
+| `IMPLEMENT_MODEL` | configured | strong coding model in isolated OpenCode auth |
+| `VALIDATE_MODEL` | configured | different provider/family review model |
 | `SKILL_DIR` | `~/.claude/skills/radeon-issue-fix` | installed location |
 | `SCRIPTS_DIR` | standalone library path | installed with the CLI |
 | `LOGS_DIR` | `{{RUN_DIR}}/logs` | engine-owned full logs |
@@ -28,13 +36,27 @@ command -v radeon-issue >/dev/null || {
   echo "radeon-issue is not installed; run ./install.sh"
   exit 1
 }
-radeon-issue doctor
+# OpenCode is optional: it is only required for roles routed through it, so a
+# direct-API install must not be blocked here. `doctor` decides.
+command -v opencode >/dev/null ||
+  echo "note: opencode is not installed; the direct API backend will be used"
+radeon-issue doctor --mode reviewer || {
+  echo "configuration is incomplete; run: radeon-issue setup"
+  exit 1
+}
 ```
 
-Start a dry run:
+`radeon-issue setup` is the guided path for a first-time user: it authenticates
+GitHub, configures both roles on whichever backend is available, and re-runs
+`doctor`. It requires an interactive terminal; in a non-interactive session use
+the individual `radeon-issue configure ...` commands instead.
+
+Start each mode:
 
 ```bash
-radeon-issue run "{{REPO}}" --days "{{DAYS}}" --run-dir "{{RUN_DIR}}"
+radeon-issue review --preset amd-ai --repo "{{REPO}}" --days "{{DAYS}}"
+radeon-issue solve "{{REVIEW_RUN}}"
+radeon-issue interactive "{{REPO}}" --issue "{{ISSUE}}"
 ```
 
 Add `--execute --backend local` only after the user accepts host execution risk.
@@ -42,17 +64,14 @@ For isolation use `--execute --backend docker --docker-image <image>`.
 
 ## Phase map
 
-| Phase | Name | Primary output |
-|---:|---|---|
-| 0 | preflight | `env_info.json`, `agents.runtime.yaml` |
-| 1 | scan | `issues.jsonl`, `scan-manifest.json` |
-| 2 | screen | candidates and hardware gate |
-| 3 | locate | checkout and location plan |
-| 4 | reproduce | repro script and baseline |
-| 5 | plan | implementation plan |
-| 6 | implement | structured change set, diff, tests |
-| 7 | validate | baseline/fixed evidence and independent verdict |
-| 8 | publish | solution report, optional Draft PR, final report |
+Reviewer phases: `collect → classify → report`.
+
+End-to-End parent phases:
+`eligibility → selection → solve (child refs/advisories) → report`.
+
+Issue/Interactive phases:
+`preflight → scan/screen or supplied issue → locate → reproduce → plan →
+implement → validate → publish`.
 
 ## Resume and from-phase
 
@@ -65,9 +84,19 @@ radeon-issue resume "{{RUN_DIR}}" --from-phase reproduce
 old artifacts for audit, marks that phase and all later phases pending, and
 appends a rewind event to history.
 
+Interactive runs use:
+
+```bash
+radeon-issue step "{{RUN_DIR}}"
+radeon-issue gate "{{RUN_DIR}}"
+radeon-issue approve "{{RUN_DIR}}"
+radeon-issue supplement "{{RUN_DIR}}" --set 'keywords=[\"symbol\"]'
+radeon-issue reject "{{RUN_DIR}}" --to-phase plan
+```
+
 ## Execution rules
 
-1. Run phases in order unless the user explicitly rewinds.
+1. Run mode-specific phases in order unless the user explicitly rewinds.
 2. Phase 0 timeout 120 seconds; scan/clone timeout 1200 seconds; LLM phases
    timeout 300 seconds; reproduce/test timeout `{{TIMEOUT}}`; publish timeout
    600 seconds.
@@ -82,11 +111,19 @@ appends a rewind event to history.
 8. Full command output belongs under `{{LOGS_DIR}}` or a phase-owned log
    directory; never truncate it to a console tail.
 9. Failure writes atomic phase state before returning non-zero.
+10. Reviewer never reads local GPU availability; eligibility is a separate
+    End-to-End artifact.
+11. An advisory plan cannot feed Implement or Publish.
+12. Cursor Canvas is rendered from `review-report.v1.json`; Markdown remains the
+    portable fallback.
 
 ## Bundled scripts
 
 - `radeon_issue.py` — standalone terminal engine entry point.
 - `radeon_issue/config.py` — secure config and role isolation.
-- `radeon_issue/hardware.py` — local gfx1100 detector and issue gate.
-- `radeon_issue/pipeline.py` — nine-phase orchestration.
+- `radeon_issue/reviewer.py` / `screening/` — semantic multi-repository review.
+- `radeon_issue/coordinator.py` — local eligibility, selection, child/advisory split.
+- `radeon_issue/hardware.py` / `gpu_requirements.py` — local inventory and eligibility.
+- `radeon_issue/pipeline.py` — one-Issue execution pipeline.
+- `radeon_issue/interactive.py` — persistent per-stage user gates.
 - `run_state.py` — compatibility state CLI for thin skills.

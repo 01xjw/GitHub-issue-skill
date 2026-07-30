@@ -1,0 +1,84 @@
+# Long-lived pod for stepping through the workflow interactively (layer L3:
+# real GitHub and real models, faked hardware).
+#
+#   kubectl apply -f deploy/k8s/20-workbench.yaml
+#   kubectl -n radeon-issue exec -it deploy/radeon-issue-workbench -- bash
+#
+# The fake rocminfo fixture is mounted here, so this pod passes the gfx1100 gate
+# without real hardware. Do not pass --publish from this pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radeon-issue-workbench
+  namespace: radeon-issue
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate            # one writer per PVC
+  selector:
+    matchLabels:
+      app: radeon-issue
+      role: workbench
+  template:
+    metadata:
+      labels:
+        app: radeon-issue
+        role: workbench
+    spec:
+      serviceAccountName: radeon-issue-runner
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: workbench
+          image: REGISTRY/radeon-issue-skill:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["sleep", "infinity"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /work/home
+            - name: TMPDIR
+              value: /tmp
+            # Consumed only by the operator commands in deploy/README.md; the
+            # workflow itself reads credentials from its own 0600 config store.
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef: {name: radeon-issue-credentials, key: GITHUB_TOKEN}
+            - name: IMPLEMENT_API_KEY
+              valueFrom:
+                secretKeyRef: {name: radeon-issue-credentials, key: IMPLEMENT_API_KEY}
+            - name: VALIDATE_API_KEY
+              valueFrom:
+                secretKeyRef: {name: radeon-issue-credentials, key: VALIDATE_API_KEY}
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+            - name: fake-gpu
+              mountPath: /usr/local/bin/rocminfo
+              subPath: rocminfo
+              readOnly: true
+          resources:
+            requests: {cpu: "2", memory: 4Gi}
+            limits:   {cpu: "8", memory: 16Gi}
+      volumes:
+        - name: work
+          persistentVolumeClaim:
+            claimName: radeon-issue-work
+        - name: tmp
+          emptyDir: {}
+        - name: fake-gpu
+          configMap:
+            name: radeon-issue-fake-gpu
+            defaultMode: 0555

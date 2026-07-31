@@ -149,13 +149,23 @@ radeon-issue setup --backend direct
 - GitHub repository permissions：检查指定仓库的 pull/triage/push/maintain/admin。
 
 如果希望安装时一次导入 Implement API、Validate API 和 GitHub token，可使用本地
-bootstrap JSON。先复制模板到**仓库外**：
+bootstrap JSON。每套 API 只需要填写 `key` 和 `model_id`；安装程序会从模型 ID
+自动匹配 provider、OpenAI-compatible endpoint 和 family。
+
+```bash
+cp config/bootstrap.example.json config/bootstrap.json
+chmod 600 config/bootstrap.json
+# 编辑两个 API 的 key/model_id 和 github.token
+
+./install.sh
+```
+
+`config/bootstrap.json` 已被 `.gitignore` 忽略；存在时 `install.sh` 会自动读取。
+如果希望把凭据放在仓库外，使用显式路径：
 
 ```bash
 cp config/bootstrap.example.json ~/.config/radeon-bootstrap.json
 chmod 600 ~/.config/radeon-bootstrap.json
-# 编辑 endpoint/model/family/api_key、GitHub login/token/repositories
-
 ./install.sh --config-file ~/.config/radeon-bootstrap.json
 ```
 
@@ -169,27 +179,31 @@ radeon-issue auth-detect --repo owner/repository --json
 
 安全规则：
 
-1. bootstrap 必须为 JSON，schema 为 `radeon-bootstrap.v1`。
+1. bootstrap 必须为 JSON，schema 为 `radeon-bootstrap.v2`。
 2. 文件必须是 `0600`/`0400` 等无 group/other 权限；否则拒绝读取。
 3. 文件只在原位置读取，`install.sh` 不复制、不打印、不写入 Skill。
 4. 导入后非秘密配置写到 `~/.config/radeon-issue/config.yaml`，API key 写到
    `secrets.env`（0600），GitHub token 交给 `gh` credential store。
 5. `auth-summary.json` 只保存账号、模型标识和仓库权限，不保存 token/key。
-6. Implement/Validate 的 model、family 必须不同；两个 direct profile 的 endpoint
-   和真实 key 值也必须不同。
+6. Implement/Validate 必须匹配到不同 provider/model，并使用不同的真实 key。
 7. 不要提交真实 bootstrap；`.gitignore` 已忽略常见 bootstrap/credentials 文件名。
 
-Bootstrap 的 profile 支持两种 backend：
+自动匹配支持以下官方 OpenAI-compatible provider：
 
-- `direct`：需要 `endpoint`、`model`、`family`、`api_key`，通过
-  OpenAI-compatible `/models` 检测。
-- `opencode`：需要 `provider/model` 和 `family`；provider 凭据仍由 OpenCode
-  自己管理，必须先在对应隔离目录完成 `radeon-issue configure opencode --role ...`
-  或已有 auth store。项目不会猜测或直接写 OpenCode 的内部 `auth.json` 格式。
+- `deepseek`：裸模型 ID 如 `deepseek-chat`，或 `deepseek/<model-id>`；
+- `minimax`：裸模型 ID 如 `MiniMax-M3`，或 `minimax/<model-id>`；
+- `kimi` / `moonshot`：裸模型 ID 或 `kimi/<model-id>`；
+- `openai`：`gpt-*`、`o1-*`、`o3-*`、`o4-*` 或 `openai/<model-id>`；
+- `gemini` / `google`：`gemini-*` 或 `gemini/<model-id>`。
+
+`provider/model-id` 写法中的 provider 只用于选择 endpoint，发送请求前会被去掉。
+必须填写 provider 实际公布的完整模型 ID；未知 ID 会在安装时直接报错，不会猜测
+自定义网关。旧的 `radeon-bootstrap.v1` 文件仍可导入，但建议改用简化的 v2 格式。
 
 GitHub token 应仅授予实际需要的仓库权限。Bootstrap 会验证 `expected_login`，并对
 `github.repositories` 中每个仓库记录当前账号的 pull/triage/push/maintain/admin
-权限；无法访问的仓库会使导入失败，而不是静默继续。
+权限；这两个字段都是可选的。配置中只填写 token 时，安装程序仍会通过
+`gh api user` 验证登录。
 
 ## 分步配置（进阶）
 

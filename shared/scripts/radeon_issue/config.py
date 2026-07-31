@@ -14,7 +14,43 @@ from urllib.parse import urlsplit, urlunsplit
 CONFIG_ENV = "RADEON_ISSUE_CONFIG_HOME"
 PROFILE_NAMES = ("implement", "validate")
 BACKENDS = ("direct", "opencode")
-BOOTSTRAP_SCHEMA = "radeon-bootstrap.v1"
+BOOTSTRAP_SCHEMA = "radeon-bootstrap.v2"
+LEGACY_BOOTSTRAP_SCHEMA = "radeon-bootstrap.v1"
+DIRECT_PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
+    "deepseek": {
+        "aliases": ("deepseek",),
+        "model_prefixes": ("deepseek",),
+        "endpoint": "https://api.deepseek.com/v1",
+    },
+    "minimax": {
+        "aliases": ("minimax",),
+        "model_prefixes": ("minimax",),
+        "endpoint": "https://api.minimax.io/v1",
+    },
+    "moonshot": {
+        "aliases": ("kimi", "moonshot"),
+        "model_prefixes": ("kimi", "moonshot"),
+        "endpoint": "https://api.moonshot.ai/v1",
+    },
+    "openai": {
+        "aliases": ("openai",),
+        "model_prefixes": (
+            "gpt-",
+            "chatgpt-",
+            "o1-",
+            "o3-",
+            "o4-",
+            "codex-",
+        ),
+        "exact_models": ("o1", "o3", "o4"),
+        "endpoint": "https://api.openai.com/v1",
+    },
+    "gemini": {
+        "aliases": ("gemini", "google"),
+        "model_prefixes": ("gemini",),
+        "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai",
+    },
+}
 ENV_NAMES = {
     "implement": {
         "endpoint": "RADEON_ISSUE_IMPLEMENT_BASE_URL",
@@ -161,6 +197,118 @@ def save_secrets(values: dict[str, str], path: Path | None = None) -> Path:
     return path
 
 
+def resolve_direct_model(model_id: str) -> dict[str, str]:
+    """Infer an official OpenAI-compatible provider from one model ID.
+
+    A provider-qualified ID such as ``deepseek/deepseek-chat`` is accepted and
+    the qualifier is removed before the model is sent to the provider. Bare
+    IDs such as ``deepseek-chat`` or ``MiniMax-M3`` are matched by prefix.
+    """
+    raw = model_id.strip()
+    if not raw:
+        raise ConfigError("model_id is required")
+
+    provider_name = ""
+    resolved_model = raw
+    qualifier, separator, remainder = raw.partition("/")
+    if separator:
+        normalized_qualifier = qualifier.strip().casefold()
+        for name, provider in DIRECT_PROVIDER_CATALOG.items():
+            aliases = tuple(str(value) for value in provider["aliases"])
+            if normalized_qualifier in aliases:
+                provider_name = name
+                resolved_model = remainder.strip()
+                if not resolved_model:
+                    raise ConfigError(f"model_id {raw!r} has no provider model name")
+                break
+
+    if not provider_name:
+        normalized_model = raw.casefold()
+        for name, provider in DIRECT_PROVIDER_CATALOG.items():
+            prefixes = tuple(str(value) for value in provider["model_prefixes"])
+            exact_models = tuple(str(value) for value in provider.get("exact_models", ()))
+            aliases = tuple(str(value) for value in provider["aliases"])
+            if (
+                normalized_model in aliases
+                or normalized_model in exact_models
+                or normalized_model.startswith(prefixes)
+            ):
+                provider_name = name
+                break
+
+    if not provider_name:
+        supported = ", ".join(
+            alias
+            for provider in DIRECT_PROVIDER_CATALOG.values()
+            for alias in provider["aliases"]
+        )
+        raise ConfigError(
+            f"cannot infer an API endpoint from model_id {raw!r}; "
+            f"use an exact provider model ID or provider/model syntax "
+            f"(supported providers: {supported})"
+        )
+
+    provider = DIRECT_PROVIDER_CATALOG[provider_name]
+    return {
+        "endpoint": str(provider["endpoint"]),
+        "model": resolved_model,
+        "family": provider_name,
+    }
+
+
+def _normalize_bootstrap_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    schema = payload.get("schema_version")
+    if schema == LEGACY_BOOTSTRAP_SCHEMA:
+        normalized = dict(payload)
+    elif schema == BOOTSTRAP_SCHEMA:
+        apis = payload.get("apis")
+        if not isinstance(apis, dict):
+            raise ConfigError("bootstrap apis must be an object")
+        profiles: dict[str, dict[str, str]] = {}
+        for profile in PROFILE_NAMES:
+            raw = apis.get(profile)
+            if not isinstance(raw, dict):
+                raise ConfigError(f"bootstrap is missing API profile: {profile}")
+            api_key = str(raw.get("key") or "").strip()
+            if not api_key:
+                raise ConfigError(f"{profile} API key is required")
+            resolved = resolve_direct_model(str(raw.get("model_id") or ""))
+            profiles[profile] = {
+                "backend": "direct",
+                **resolved,
+                "api_key": api_key,
+            }
+        normalized = {
+            **payload,
+            "profiles": profiles,
+        }
+    else:
+        raise ConfigError(
+            f"bootstrap file must use {BOOTSTRAP_SCHEMA} "
+            f"(legacy {LEGACY_BOOTSTRAP_SCHEMA} is also accepted)"
+        )
+
+    profiles = normalized.get("profiles")
+    if not isinstance(profiles, dict):
+        raise ConfigError("bootstrap profiles must be an object")
+    missing = set(PROFILE_NAMES) - set(profiles)
+    if missing:
+        raise ConfigError(
+            "bootstrap is missing profile(s): " + ", ".join(sorted(missing))
+        )
+    github = normalized.get("github")
+    if not isinstance(github, dict):
+        raise ConfigError("bootstrap github must be an object")
+    if not str(github.get("token") or "").strip():
+        raise ConfigError("bootstrap github.token is required")
+    repositories = github.get("repositories", [])
+    if not isinstance(repositories, list) or any(
+        not isinstance(repo, str) or "/" not in repo for repo in repositories
+    ):
+        raise ConfigError("bootstrap github.repositories must contain owner/name strings")
+    return normalized
+
+
 def load_bootstrap(path: Path, *, require_secure: bool = True) -> dict[str, Any]:
     """Read one local bootstrap file containing role and GitHub credentials.
 
@@ -180,27 +328,9 @@ def load_bootstrap(path: Path, *, require_secure: bool = True) -> dict[str, Any]
         payload = json.loads(source.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise ConfigError("bootstrap file must be valid JSON") from error
-    if not isinstance(payload, dict) or payload.get("schema_version") != BOOTSTRAP_SCHEMA:
-        raise ConfigError(f"bootstrap file must use {BOOTSTRAP_SCHEMA}")
-    profiles = payload.get("profiles")
-    if not isinstance(profiles, dict):
-        raise ConfigError("bootstrap profiles must be an object")
-    missing = set(PROFILE_NAMES) - set(profiles)
-    if missing:
-        raise ConfigError(
-            "bootstrap is missing profile(s): " + ", ".join(sorted(missing))
-        )
-    github = payload.get("github")
-    if not isinstance(github, dict):
-        raise ConfigError("bootstrap github must be an object")
-    if not str(github.get("token") or "").strip():
-        raise ConfigError("bootstrap github.token is required")
-    repositories = github.get("repositories", [])
-    if not isinstance(repositories, list) or any(
-        not isinstance(repo, str) or "/" not in repo for repo in repositories
-    ):
-        raise ConfigError("bootstrap github.repositories must contain owner/name strings")
-    return payload
+    if not isinstance(payload, dict):
+        raise ConfigError("bootstrap file must contain a JSON object")
+    return _normalize_bootstrap_payload(payload)
 
 
 def apply_bootstrap_profiles(
@@ -210,6 +340,7 @@ def apply_bootstrap_profiles(
     secret_file: Path | None = None,
 ) -> dict[str, Any]:
     """Atomically validate and persist both model profiles from bootstrap data."""
+    payload = _normalize_bootstrap_payload(payload)
     profiles = payload.get("profiles")
     if not isinstance(profiles, dict):
         raise ConfigError("bootstrap profiles must be an object")

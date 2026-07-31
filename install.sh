@@ -24,7 +24,7 @@ usage() {
 Install the standalone Radeon issue skill suite.
 
 Usage:
-  ./install.sh                          Install primary standalone skill + CLI
+  ./install.sh                          Install skill + CLI; import local config if present
   ./install.sh --legacy                 Also install six legacy phase skills
   ./install.sh --only gh-locate         Install one skill
   ./install.sh --project /path/to/proj  Install into a project
@@ -34,7 +34,7 @@ Usage:
 
 Options:
   --project PATH   Install under PATH/.claude and PATH/.cursor
-  --config-file FILE  Read credentials/config once; never copy the source
+  --config-file FILE  Read credentials/config once; overrides config/bootstrap.json
   --only NAME      Install a single skill; repeatable
   --legacy         Install the six legacy phase skills as well
   --link           Symlink the skill dir so repo edits take effect immediately
@@ -48,7 +48,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHARED_SCRIPTS="$REPO_ROOT/shared/scripts"
 SHARED_TESTS="$REPO_ROOT/shared/tests"
 CLI_SOURCE="$REPO_ROOT/bin/radeon-issue"
+DEFAULT_BOOTSTRAP_FILE="$REPO_ROOT/config/bootstrap.json"
 UNINSTALL=0
+CONFIG_IMPORTED=0
 declare -a SELECTED=()
 
 while [[ $# -gt 0 ]]; do
@@ -109,6 +111,13 @@ if [[ $UNINSTALL -eq 1 ]]; then
   exit 0
 fi
 
+# A private, ignored config/bootstrap.json is the zero-argument setup path.
+# --config-file remains available when the credential file lives elsewhere.
+if [[ -z "$BOOTSTRAP_FILE" && -f "$DEFAULT_BOOTSTRAP_FILE" ]]; then
+  BOOTSTRAP_FILE="$DEFAULT_BOOTSTRAP_FILE"
+  echo "Using local bootstrap configuration: $BOOTSTRAP_FILE"
+fi
+
 # --- validation ------------------------------------------------------------
 
 require_dir() {
@@ -121,6 +130,9 @@ require_file() {
 require_dir "$SHARED_SCRIPTS"
 require_dir "$SHARED_SCRIPTS/radeon_issue"
 require_file "$CLI_SOURCE"
+if [[ -n "$BOOTSTRAP_FILE" ]]; then
+  require_file "$BOOTSTRAP_FILE"
+fi
 for script in gh_env.py run_state.py validate_handoff.py summarize.py radeon_issue.py; do
   require_file "$SHARED_SCRIPTS/$script"
 done
@@ -280,11 +292,20 @@ echo "Checking the standalone CLI..."
 if [[ -n "$BOOTSTRAP_FILE" ]]; then
   echo "Importing secure bootstrap configuration..."
   "$CLI_BIN_DIR/radeon-issue" bootstrap --file "$BOOTSTRAP_FILE"
+  CONFIG_IMPORTED=1
 fi
 echo ""
 echo "Next:"
 echo "  export PATH=\"$CLI_BIN_DIR:\$PATH\""
-echo "  radeon-issue setup          # guided: GitHub + both models + verification"
+if [[ $CONFIG_IMPORTED -eq 1 ]]; then
+  echo "  radeon-issue doctor         # verify imported GitHub + model access"
+else
+  echo "  radeon-issue setup          # guided: GitHub + both models + verification"
+  echo ""
+  echo "Or copy config/bootstrap.example.json to config/bootstrap.json,"
+  echo "fill the two API key/model_id pairs and GitHub token, chmod 600 it,"
+  echo "then re-run ./install.sh."
+fi
 echo ""
 echo "Then choose a mode:"
 echo "  radeon-issue review --preset amd-ai"

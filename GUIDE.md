@@ -13,13 +13,16 @@ radeon-issue setup
 使用安全单文件一次配置两套模型与 GitHub：
 
 ```bash
-cp config/bootstrap.example.json ~/.config/radeon-bootstrap.json
-chmod 600 ~/.config/radeon-bootstrap.json
-./install.sh --config-file ~/.config/radeon-bootstrap.json
+cp config/bootstrap.example.json config/bootstrap.json
+chmod 600 config/bootstrap.json
+# 每个 API 只填写 key/model_id，再填写 github.token
+./install.sh
 radeon-issue auth-detect --repo owner/repository
 ```
 
-Bootstrap 不会被复制进 Skill；详细格式与安全约束见 README。
+`install.sh` 会从 `model_id` 自动匹配 provider、endpoint 和 family。私有的
+`config/bootstrap.json` 已被 `.gitignore` 忽略且不会复制进 Skill；也可以通过
+`--config-file` 读取仓库外文件。详细格式与安全约束见 README。
 
 三个模式：
 

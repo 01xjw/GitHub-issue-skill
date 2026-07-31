@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#646b76"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#aa252b"/>
+    </marker>
+    <style>
+      .title{font:700 42px Arial,sans-serif;fill:#17191d}.subtitle{font:400 22px Arial,sans-serif;fill:#626975}
+      .num{font:700 20px Arial,sans-serif;fill:#fff}.phase{font:700 25px Arial,sans-serif;fill:#1b1e23}
+      .detail{font:400 18px Arial,sans-serif;fill:#565d68}.gate-title{font:700 22px Arial,sans-serif;fill:#971f25}
+      .gate-text{font:400 18px Arial,sans-serif;fill:#6a3034}.loop{font:600 18px Arial,sans-serif;fill:#626975}
+    </style>
+  </defs>
+  <rect width="1600" height="900" fill="#f7f8fa"/>
+  <text x="800" y="66" text-anchor="middle" class="title">Issue to Draft PR: Nine Evidence-Bearing Phases</text>
+  <text x="800" y="105" text-anchor="middle" class="subtitle">Every phase writes typed artifacts; failures rewind instead of bypassing gates</text>
+
+  <g><rect x="70" y="170" width="260" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="105" cy="205" r="20" fill="#aa252b"/><text x="105" y="212" text-anchor="middle" class="num">0</text>
+    <text x="140" y="215" class="phase">Preflight</text><text x="105" y="258" class="detail">Environment and permissions</text></g>
+  <path d="M330 238H390" stroke="#646b76" stroke-width="3" marker-end="url(#arrow)"/>
+  <g><rect x="400" y="170" width="260" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="435" cy="205" r="20" fill="#aa252b"/><text x="435" y="212" text-anchor="middle" class="num">1</text>
+    <text x="470" y="215" class="phase">Scan</text><text x="435" y="258" class="detail">Collect issues in UTC window</text></g>
+  <path d="M660 238H720" stroke="#646b76" stroke-width="3" marker-end="url(#arrow)"/>
+  <g><rect x="730" y="170" width="260" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="765" cy="205" r="20" fill="#aa252b"/><text x="765" y="212" text-anchor="middle" class="num">2</text>
+    <text x="800" y="215" class="phase">Screen</text><text x="765" y="258" class="detail">Type, difficulty, value, risk</text></g>
+  <path d="M990 238H1050" stroke="#646b76" stroke-width="3" marker-end="url(#arrow)"/>
+  <g><rect x="1060" y="170" width="260" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="1095" cy="205" r="20" fill="#aa252b"/><text x="1095" y="212" text-anchor="middle" class="num">3</text>
+    <text x="1130" y="215" class="phase">Locate</text><text x="1095" y="258" class="detail">Paths, symbols, root-cause leads</text></g>
+  <path d="M1320 238H1390V405H1328" fill="none" stroke="#646b76" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <g><rect x="1060" y="350" width="260" height="135" rx="20" fill="#fff" stroke="#aa252b" stroke-width="3"/>
+    <circle cx="1095" cy="385" r="20" fill="#aa252b"/><text x="1095" y="392" text-anchor="middle" class="num">4</text>
+    <text x="1130" y="395" class="phase">Reproduce</text><text x="1095" y="438" class="detail">Execute minimal failing baseline</text></g>
+  <path d="M1060 418H938" stroke="#aa252b" stroke-width="4" marker-end="url(#arrowRed)"/>
+  <g><rect x="730" y="350" width="200" height="135" rx="20" fill="#fff1f1" stroke="#aa252b" stroke-width="3"/>
+    <text x="830" y="398" text-anchor="middle" class="gate-title">HARD GATE A</text>
+    <text x="830" y="432" text-anchor="middle" class="gate-text">Baseline failed?</text><text x="830" y="458" text-anchor="middle" class="gate-text">Otherwise stop</text></g>
+  <path d="M730 418H660" stroke="#aa252b" stroke-width="4" marker-end="url(#arrowRed)"/>
+  <g><rect x="400" y="350" width="260" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="435" cy="385" r="20" fill="#aa252b"/><text x="435" y="392" text-anchor="middle" class="num">5</text>
+    <text x="470" y="395" class="phase">Plan</text><text x="435" y="438" class="detail">Approach, risk and validation</text></g>
+  <path d="M400 418H340" stroke="#646b76" stroke-width="3" marker-end="url(#arrow)"/>
+  <g><rect x="70" y="350" width="260" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="105" cy="385" r="20" fill="#aa252b"/><text x="105" y="392" text-anchor="middle" class="num">6</text>
+    <text x="140" y="395" class="phase">Implement</text><text x="105" y="438" class="detail">Structured edits, build and tests</text></g>
+  <path d="M200 485V585" stroke="#646b76" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <g><rect x="70" y="595" width="300" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="105" cy="630" r="20" fill="#aa252b"/><text x="105" y="637" text-anchor="middle" class="num">7</text>
+    <text x="140" y="640" class="phase">Validate</text><text x="105" y="683" class="detail">Independent evidence review</text></g>
+  <path d="M370 663H468" stroke="#aa252b" stroke-width="4" marker-end="url(#arrowRed)"/>
+  <g><rect x="480" y="595" width="280" height="135" rx="20" fill="#fff1f1" stroke="#aa252b" stroke-width="3"/>
+    <text x="620" y="643" text-anchor="middle" class="gate-title">HARD GATE B</text>
+    <text x="620" y="677" text-anchor="middle" class="gate-text">fix_confirmed = true?</text>
+    <text x="620" y="703" text-anchor="middle" class="gate-text">Computed from evidence</text></g>
+  <path d="M760 663H858" stroke="#aa252b" stroke-width="4" marker-end="url(#arrowRed)"/>
+  <g><rect x="870" y="595" width="340" height="135" rx="20" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+    <circle cx="905" cy="630" r="20" fill="#aa252b"/><text x="905" y="637" text-anchor="middle" class="num">8</text>
+    <text x="940" y="640" class="phase">Publish / Report</text><text x="905" y="683" class="detail">Report and authorized Draft PR</text></g>
+
+  <path d="M1040 730V800H530V742" fill="none" stroke="#646b76" stroke-width="3" stroke-dasharray="9 8" marker-end="url(#arrow)"/>
+  <text x="790" y="833" text-anchor="middle" class="loop">Validation failure preserves history and rewinds to Plan or Implement</text>
+  <rect x="1260" y="570" width="275" height="180" rx="18" fill="#fff" stroke="#d6dae1" stroke-width="2"/>
+  <text x="1397" y="614" text-anchor="middle" class="gate-title">EVIDENCE THROUGHOUT</text>
+  <text x="1290" y="654" class="detail">Phase result</text><text x="1290" y="687" class="detail">Complete logs</text>
+  <text x="1290" y="720" class="detail">Progress, state, history</text>
+</svg>

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="860" viewBox="0 0 1400 860">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#606773"/>
+    </marker>
+    <style>
+      .title{font:700 42px Arial,sans-serif;fill:#17191d}.subtitle{font:400 22px Arial,sans-serif;fill:#626975}
+      .lane-title{font:700 29px Arial,sans-serif;fill:#fff}.box-title{font:700 24px Arial,sans-serif;fill:#1a1d22}
+      .box-text{font:400 19px Arial,sans-serif;fill:#545b66}.judge-title{font:700 22px Arial,sans-serif;fill:#8f1e24}
+      .judge-text{font:400 19px Arial,sans-serif;fill:#6a3034}.judge-body{font:400 16px Arial,sans-serif;fill:#6a3034}.small{font:400 15px Arial,sans-serif;fill:#6a3034}.footer{font:600 21px Arial,sans-serif;fill:#444b55}
+    </style>
+  </defs>
+  <rect width="1400" height="860" fill="#f7f8fa"/>
+  <text x="700" y="66" text-anchor="middle" class="title">The AI Does Not Grade Its Own Work</text>
+  <text x="700" y="105" text-anchor="middle" class="subtitle">Implementation, review and the final verdict are separate constrained roles</text>
+
+  <rect x="65" y="160" width="430" height="500" rx="26" fill="#fff" stroke="#d5d9e0" stroke-width="2"/>
+  <path d="M65 186a26 26 0 0 1 26-26h378a26 26 0 0 1 26 26v72H65z" fill="#9d2228"/>
+  <text x="280" y="218" text-anchor="middle" class="lane-title">IMPLEMENT</text>
+  <text x="280" y="247" text-anchor="middle" style="font:400 18px Arial,sans-serif;fill:#ffe8e8">Plan and code changes</text>
+  <rect x="105" y="300" width="350" height="105" rx="16" fill="#f7f8fa"/>
+  <text x="135" y="340" class="box-title">INPUT</text><text x="135" y="375" class="box-text">Issue, location and baseline evidence</text>
+  <rect x="105" y="430" width="350" height="165" rx="16" fill="#f7f8fa"/>
+  <text x="135" y="470" class="box-title">MAY PRODUCE</text>
+  <text x="135" y="508" class="box-text">Implementation plan</text><text x="135" y="542" class="box-text">Structured old-to-new edits</text>
+  <text x="135" y="576" class="box-text">Build and test results</text>
+
+  <rect x="905" y="160" width="430" height="500" rx="26" fill="#fff" stroke="#d5d9e0" stroke-width="2"/>
+  <path d="M905 186a26 26 0 0 1 26-26h378a26 26 0 0 1 26 26v72H905z" fill="#333943"/>
+  <text x="1120" y="218" text-anchor="middle" class="lane-title">VALIDATE</text>
+  <text x="1120" y="247" text-anchor="middle" style="font:400 18px Arial,sans-serif;fill:#e7e9ed">Independent review and explanation</text>
+  <rect x="945" y="300" width="350" height="138" rx="16" fill="#f7f8fa"/>
+  <text x="975" y="340" class="box-title">FRESH CONTEXT ONLY</text>
+  <text x="975" y="376" class="box-text">Diff, baseline, fixed result, tests</text>
+  <text x="975" y="408" class="box-text">No implementer reasoning context</text>
+  <rect x="945" y="463" width="350" height="132" rx="16" fill="#f7f8fa"/>
+  <text x="975" y="503" class="box-title">MAY EXPLAIN</text>
+  <text x="975" y="539" class="box-text">Risk, weakened tests, evidence gaps</text>
+  <text x="975" y="571" class="box-text">Cannot rewrite the final verdict</text>
+
+  <path d="M495 410H580" stroke="#606773" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M905 410H820" stroke="#606773" stroke-width="3" marker-end="url(#arrow)"/>
+  <rect x="580" y="270" width="240" height="280" rx="26" fill="#fff0f0" stroke="#9d2228" stroke-width="3"/>
+  <circle cx="700" cy="330" r="34" fill="#9d2228"/>
+  <path d="M684 330l11 11 23-27" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="700" y="405" text-anchor="middle" class="judge-title">EVIDENCE JUDGE</text>
+  <text x="700" y="447" text-anchor="middle" class="judge-body">Compare identical repro commands</text>
+  <text x="700" y="480" text-anchor="middle" class="judge-body">Check baseline against fixed</text>
+  <text x="700" y="513" text-anchor="middle" class="judge-body">Compute fix_confirmed</text>
+
+  <path d="M700 550V675" stroke="#9d2228" stroke-width="4" marker-end="url(#arrow)"/>
+  <rect x="420" y="690" width="560" height="105" rx="22" fill="#fff" stroke="#d5d9e0" stroke-width="2"/>
+  <text x="700" y="733" text-anchor="middle" class="footer">Only complete evidence and fix_confirmed = true</text>
+  <text x="700" y="769" text-anchor="middle" class="footer">can unlock an explicitly authorized Draft PR</text>
+
+  <path d="M515 215H885" stroke="#9d2228" stroke-width="2" stroke-dasharray="10 9"/>
+  <rect x="580" y="188" width="240" height="55" rx="27" fill="#f7f8fa" stroke="#9d2228" stroke-width="2"/>
+  <text x="700" y="220" text-anchor="middle" class="small">Different model, key and context</text>
+</svg>

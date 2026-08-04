@@ -1,5 +1,9 @@
 # Guided Intake — Radeon Issue Fix
 
+Enter this intake only after `radeon-issue doctor --mode setup` reports
+`READY`. Credentials are configured by the Skill-level Configuration gate, not
+as intake answers.
+
 ## Round 1
 
 Ask the mode first and then only the fields that mode needs. Present defaults
@@ -27,19 +31,10 @@ Status 1/2: `Checking the selected mode, evidence source, and output boundary.`
 
 ## Round 2
 
-Run `radeon-issue doctor`. Never ask the user to paste an API key or GitHub
-token into chat. If anything is unconfigured, give them the single guided
-command:
-
-```bash
-radeon-issue setup
-```
-
-It handles GitHub authentication and both models, picks the OpenCode backend
-when OpenCode is installed, falls back to direct API endpoints when it is not,
-and finishes by re-running `doctor`. Users who prefer to configure each piece
-themselves can still use `radeon-issue configure ...`; only mention that if they
-ask, or if `setup` cannot run because the session is non-interactive.
+Run `radeon-issue doctor --mode <mode>` to check the selected workflow's tools
+and hardware. If credential checks have become unready, return to the
+Skill-level Configuration gate. Never ask the user to paste an API key or
+GitHub token into chat.
 
 Reviewer requires GitHub plus the Implement model for ambiguous semantic
 classification; `--deterministic-only` removes that model requirement.

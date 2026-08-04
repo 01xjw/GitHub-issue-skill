@@ -1,10 +1,13 @@
 # gh-locate
 
-`radeon-issue` 的 Locate / Reproduce 薄交互层。它重新检查硬件门禁、浅克隆仓库、
-排序候选源码，并生成安全的复现 argv。默认不运行第三方命令。
+A thin interaction layer over the `radeon-issue` Locate and Reproduce phases.
+It rechecks hardware gates, shallow-clones the repository, ranks candidate
+source files, and produces a safe reproduction argv. Third-party commands do
+not run by default.
 
 ```bash
 radeon-issue resume <run-dir> --from-phase locate --stop-after reproduce
 ```
 
-真实运行需显式保留或设置 `--execute`；当前正式版本仅支持 local execution。
+Real execution requires explicit `--execute`. The active product supports local
+execution only.

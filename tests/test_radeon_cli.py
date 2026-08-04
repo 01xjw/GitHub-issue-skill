@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared" / "scripts"))
@@ -14,6 +16,7 @@ from radeon_issue.cli import (  # noqa: E402
     execution_warnings,
     role_diagnostics,
     secret_diagnostic,
+    setup,
     tool_diagnostics,
 )
 from radeon_issue.config import (  # noqa: E402
@@ -168,6 +171,38 @@ class DiagnosticTests(unittest.TestCase):
         config, secrets = load_config(), load_secrets()
         self.assertTrue(role_configured(config, secrets, "implement"))
         self.assertFalse(role_configured(config, secrets, "validate"))
+
+
+class SetupFlowTests(unittest.TestCase):
+    @mock.patch("radeon_issue.cli.doctor", return_value=0)
+    @mock.patch("radeon_issue.cli.configure_opencode")
+    @mock.patch("radeon_issue.cli.role_configured", return_value=False)
+    @mock.patch("radeon_issue.cli._safe_secrets", return_value={})
+    @mock.patch("radeon_issue.cli.load_config", return_value={})
+    @mock.patch("radeon_issue.cli.GitHubCLI")
+    @mock.patch("radeon_issue.cli.shutil.which", return_value="/usr/bin/tool")
+    @mock.patch("radeon_issue.cli.sys.stdin.isatty", return_value=True)
+    def test_reviewer_setup_still_configures_both_roles(
+        self,
+        _isatty: mock.Mock,
+        _which: mock.Mock,
+        github_cli: mock.Mock,
+        _load_config: mock.Mock,
+        _safe_secrets: mock.Mock,
+        _role_configured: mock.Mock,
+        configure_opencode: mock.Mock,
+        doctor: mock.Mock,
+    ) -> None:
+        github_cli.return_value.auth_user.return_value = "octocat"
+
+        result = setup(SimpleNamespace(mode="reviewer", backend="opencode"))
+
+        self.assertEqual(0, result)
+        self.assertEqual(
+            ["implement", "validate"],
+            [call.args[0].role for call in configure_opencode.call_args_list],
+        )
+        doctor.assert_called_once_with("setup")
 
 
 class ExecutionConfirmationTests(unittest.TestCase):

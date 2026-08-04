@@ -37,15 +37,36 @@ preflight → scan/screen or supplied issue → locate → reproduce
 → plan → implement → validate → publish/report
 ```
 
+## Configuration gate
+
+Run this gate immediately when the Skill is loaded, before intake or project
+inspection:
+
+1. Send one short status saying that GitHub and the two independent model roles
+   are being checked.
+2. If `radeon-issue` is unavailable, ask the user to run `./install.sh` from
+   this distribution and pause.
+3. Run `radeon-issue doctor --mode setup`.
+4. If it is not ready, explain that setup covers GitHub authentication,
+   Implement API/model, and Validate API/model. Ask the user to run
+   `radeon-issue setup` in an interactive terminal, then pause. Never ask for or
+   accept an API key or GitHub token in chat.
+5. After the user says setup completed, rerun
+   `radeon-issue doctor --mode setup`. Do not continue until it reports
+   `READY`.
+6. Only then read [INTAKE.md](INTAKE.md), ask for the workflow mode and issue
+   input, and start the mode-specific step-by-step flow.
+
+OpenCode is the recommended backend when available. Setup creates isolated
+Implement and Validate authentication stores; their providers and model
+families must differ. Direct API configuration remains the fallback.
+
 ## Beginner path
 
 Assume the user has never run this workflow. Do not ask them to choose a
 backend, model family, or phase boundary unless they raise it first.
 
-1. Ask for the mode first. If `radeon-issue doctor --mode <mode>` reports
-   anything unconfigured, tell them to run
-   `radeon-issue setup` — one guided command covering GitHub, both models, and
-   verification. Never ask for a key or token in chat.
+1. Complete the configuration gate before asking workflow questions.
 2. Reviewer is always non-executing. End-to-End first reports eligibility and
    waits for explicit Issue selection. Interactive advances one gate at a time.
 3. Default every solving path to dry-run. Never silently clone/execute/modify.
@@ -75,9 +96,9 @@ backend, model family, or phase boundary unless they raise it first.
 
 ## Guided intake
 
-Read [INTAKE.md](INTAKE.md), then [RUNTIME.md](RUNTIME.md). Ask all Round 1
-questions together, print the plan summary, and obtain confirmation before
-starting.
+After the configuration gate is ready, read [INTAKE.md](INTAKE.md), then
+[RUNTIME.md](RUNTIME.md). Ask all Round 1 questions together, print the plan
+summary, and obtain confirmation before starting.
 
 For Interactive mode, additionally follow
 [INTERACTIVE.md](INTERACTIVE.md) for the pause/review/action loop.
@@ -127,6 +148,7 @@ Follow the exact standalone rendering contract in
 
 ```bash
 radeon-issue setup
+radeon-issue doctor --mode setup
 radeon-issue doctor --mode reviewer
 radeon-issue review --preset amd-ai --repo owner/repo
 radeon-issue solve <review-run> --select owner/repo#123
@@ -153,5 +175,6 @@ URL (if created), final report path, and any incomplete evidence.
 
 ## First-turn rule
 
-Send one short kickoff status before reading project files, then render the
-Round 1 form from [INTAKE.md](INTAKE.md).
+Send one short configuration-check status, then execute the Configuration gate.
+Do not render the Round 1 form or inspect a target repository before the gate is
+ready.

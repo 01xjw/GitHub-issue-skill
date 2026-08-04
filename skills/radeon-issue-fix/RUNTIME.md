@@ -38,7 +38,7 @@ command -v radeon-issue >/dev/null || {
 # direct-API install must not be blocked here. `doctor` decides.
 command -v opencode >/dev/null ||
   echo "note: opencode is not installed; the direct API backend will be used"
-radeon-issue doctor --mode reviewer || {
+radeon-issue doctor --mode setup || {
   echo "configuration is incomplete; run: radeon-issue setup"
   exit 1
 }
@@ -46,12 +46,14 @@ radeon-issue doctor --mode reviewer || {
 
 `radeon-issue setup` is the guided path for a first-time user: it authenticates
 GitHub, configures both roles on whichever backend is available, and re-runs
-`doctor`. It requires an interactive terminal; in a non-interactive session use
-the individual `radeon-issue configure ...` commands instead.
+the credential-only `doctor --mode setup` gate. It requires an interactive
+terminal; in a non-interactive session use the individual
+`radeon-issue configure ...` commands instead.
 
 Start each mode:
 
 ```bash
+radeon-issue doctor --mode "{{MODE}}"
 radeon-issue review --preset amd-ai --repo "{{REPO}}" --days "{{DAYS}}"
 radeon-issue solve "{{REVIEW_RUN}}"
 radeon-issue interactive "{{REPO}}" --issue "{{ISSUE}}"

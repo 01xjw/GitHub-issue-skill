@@ -1857,16 +1857,17 @@ class IssuePipeline:
         publication: dict[str, Any],
     ) -> str:
         return (
-            "# Radeon Issue-to-PR 运行报告\n\n"
-            f"- 仓库：`{self.state.config['repo']}`\n"
-            f"- Issue：#{issue.get('number')} {issue.get('title', '')}\n"
-            f"- 本机目标：`{self.target_arch}`，显存 "
-            f"`{self.hardware.vram_gb or '未知'} GiB`\n"
-            f"- 修改文件：`{len(change_set.get('changed_files', []))}`\n"
-            f"- 修复确认：`{validation.get('fix_confirmed')}`\n"
-            f"- 发布状态：`{publication.get('status')}`\n"
-            f"- Draft PR：{publication.get('pr_url') or '未创建'}\n\n"
-            "完整命令输出见 `logs/`，逐阶段结构化证据见 `phases/`。\n"
+            "# Radeon Issue-to-PR Run Report\n\n"
+            f"- Repository: `{self.state.config['repo']}`\n"
+            f"- Issue: #{issue.get('number')} {issue.get('title', '')}\n"
+            f"- Local target: `{self.target_arch}`, VRAM "
+            f"`{self.hardware.vram_gb or 'unknown'} GiB`\n"
+            f"- Changed files: `{len(change_set.get('changed_files', []))}`\n"
+            f"- Fix confirmed: `{validation.get('fix_confirmed')}`\n"
+            f"- Publication status: `{publication.get('status')}`\n"
+            f"- Draft PR: {publication.get('pr_url') or 'not created'}\n\n"
+            "See `logs/` for complete command output and `phases/` for "
+            "structured phase evidence.\n"
         )
 
     @staticmethod

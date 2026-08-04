@@ -1,45 +1,58 @@
-# 使用指南
+# Quick Guide
 
-完整安装、配置和安全说明见 [README.md](README.md)。
+See [README.md](README.md) for complete installation, configuration, security,
+and architecture details.
 
-最短流程：
+## Recommended first run
 
 ```bash
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
-radeon-issue setup
+opencode auth login
+opencode
 ```
 
-使用安全单文件一次配置两套模型与 GitHub：
+Enter this prompt in OpenCode:
+
+```text
+Use radeon-issue-fix and guide me through setup before doing any issue work.
+```
+
+The Skill runs `radeon-issue doctor --mode setup` first. When configuration is
+incomplete, it asks the user to run `radeon-issue setup` in another interactive
+terminal. That command configures GitHub, Implement, and Validate. The Skill
+does not ask for a key or token in chat and does not start issue intake until
+the setup gate is ready.
+
+## Automated bootstrap
 
 ```bash
 cp config/bootstrap.example.json config/bootstrap.json
 chmod 600 config/bootstrap.json
-# 每个 API 只填写 key/model_id，再填写 github.token
+# Set key/model_id for both APIs and set github.token.
 ./install.sh
 radeon-issue auth-detect --repo owner/repository
 ```
 
-`install.sh` 会从 `model_id` 自动匹配 provider、endpoint 和 family。私有的
-`config/bootstrap.json` 已被 `.gitignore` 忽略且不会复制进 Skill；也可以通过
-`--config-file` 读取仓库外文件。详细格式与安全约束见 README。
+`install.sh` infers provider, endpoint, and family from each `model_id`. The
+private bootstrap file is ignored by Git and is never copied into a Skill.
 
-三个模式：
+## Modes
 
 ```bash
-# 1. Reviewer：多仓语义审查；JSON+Markdown，Cursor 额外渲染 Canvas
+# Reviewer: hardware-independent multi-repository semantic review
 radeon-issue review --preset amd-ai --repo owner/repo
 
-# 2. End-to-End：基于 Reviewer 结果计算本机资格，用户选择后再解决
+# End-to-End: select locally eligible issues from a Reviewer run
 radeon-issue solve <review-run> --select owner/repo#123
 
-# 3. Interactive：用户指定 Issue，逐阶段确认/补充/回退
+# Interactive: process one issue through explicit phase gates
 radeon-issue interactive owner/repo --issue 123
 radeon-issue step <run-dir>
 radeon-issue approve <run-dir>
 ```
 
-模式自检：
+Mode-specific diagnostics:
 
 ```bash
 radeon-issue doctor --mode reviewer
@@ -47,45 +60,28 @@ radeon-issue doctor --mode end-to-end
 radeon-issue doctor --mode interactive
 ```
 
-配置过程中两个解决角色分别执行隔离的 `opencode auth login`。Reviewer 的低
-置信度分类复用 Implement；Validate 使用不同 provider/family 独立验收。
+Implement and Validate use isolated OpenCode authentication stores. Validate
+must use a different provider and model family. Direct API backends remain
+available through `configure implement-api` and `configure validate-api`.
 
-通过 OpenCode 实时运行整个 Skill：
+## Execution and publication
 
-```bash
-opencode auth login
-opencode models
+The default is dry-run. `--execute` allows reproduction and test commands from
+the target repository to run on the host. `--publish` additionally allows a
+fork push and Draft PR, but only after independent validation produces
+`fix_confirmed=true`.
 
-radeon-issue opencode-run owner/repo \
-  --model <outer-provider>/<outer-model> \
-  --execute
-```
-
-也可以直接启动 `opencode`，输入：
-
-```text
-Use radeon-issue-fix. Start by asking whether I want Reviewer, End-to-End, or
-Interactive mode.
-```
-
-外层 OpenCode 使用默认 auth；内部 Implement/Validate 使用两个不同的
-`XDG_DATA_HOME/XDG_CONFIG_HOME`，避免共用凭据、session 或 SQLite。
-
-如果不能使用 OpenCode，仍可用 `configure implement-api` /
-`configure validate-api` 配置直接 API backend。
-
-默认不执行第三方命令。真实复现/测试需显式 `--execute`；创建 Draft PR 还需
-`--publish` 且独立验证得到 `fix_confirmed=true`。
-
-恢复：
+## Resume
 
 ```bash
 radeon-issue resume <run-dir>
 radeon-issue resume <run-dir> --from-phase reproduce
 ```
 
-每个阶段的完整输出在 `<run-dir>/logs/`，结构化证据在
-`<run-dir>/phases/`，最终摘要在 `<run-dir>/report/final-report.md`。
+Complete logs are stored under `<run-dir>/logs/`, structured evidence under
+`<run-dir>/phases/`, and the final summary under
+`<run-dir>/report/final-report.md`.
 
-Reviewer 的正式数据是 `<run-dir>/report/review-report.v1.json`，Markdown 在
-同目录。Cursor Canvas 必须由该 JSON 渲染；不能成为唯一产物。
+Reviewer source data is
+`<run-dir>/report/review-report.v1.json`; Markdown is written beside it. Cursor
+Canvas is only a rendering of that JSON and is never the sole output.

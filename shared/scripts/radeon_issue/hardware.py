@@ -369,21 +369,21 @@ def write_gate_outputs(
     )
 
     lines = [
-        f"# {target_arch} 硬件门禁报告",
+        f"# {target_arch} Hardware Gate Report",
         "",
-        f"- 阶段：`{stage}`",
-        f"- 本机架构：`{', '.join(hardware.architectures) or '未检测到'}`",
-        f"- 本机显存：`{hardware.vram_gb if hardware.vram_gb is not None else '未知'} GiB`",
+        f"- Stage: `{stage}`",
+        f"- Local architectures: `{', '.join(hardware.architectures) or 'not detected'}`",
+        f"- Local VRAM: `{hardware.vram_gb if hardware.vram_gb is not None else 'unknown'} GiB`",
         "",
-        "## 汇总",
+        "## Summary",
         "",
     ]
     for name in ("exact", "generic", "multi_arch", "rejected"):
-        lines.append(f"- `{name}`：{payload['summary'][name]}")
-    lines.extend(("", "## 明细", ""))
+        lines.append(f"- `{name}`: {payload['summary'][name]}")
+    lines.extend(("", "## Details", ""))
     for record in records:
         decision = record["decision"]
-        reasons = "；".join(decision["reasons"])
+        reasons = "; ".join(decision["reasons"])
         lines.append(
             f"- #{record.get('number')} `{decision['classification']}` "
             f"{record.get('title', '')} — {reasons}"

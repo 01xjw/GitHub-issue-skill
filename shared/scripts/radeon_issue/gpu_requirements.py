@@ -280,14 +280,14 @@ def architecture_match(
     if not local:
         return {
             "status": "unknown",
-            "detail": "本机未检测到 AMD GPU",
+            "detail": "No AMD GPU was detected on the local host",
             "targets": targets,
             "local": [],
         }
     if not targets:
         return {
             "status": "unspecified",
-            "detail": "Issue 未指明目标架构",
+            "detail": "The issue does not specify a target architecture",
             "targets": [],
             "local": sorted(local),
         }
@@ -296,7 +296,7 @@ def architecture_match(
     if exact:
         return {
             "status": "exact",
-            "detail": f"目标架构与本机一致：{exact}",
+            "detail": f"Target architecture matches local hardware: {exact}",
             "targets": targets,
             "local": sorted(local),
         }
@@ -314,15 +314,19 @@ def architecture_match(
     if target_families & local_families:
         return {
             "status": "same_family",
-            "detail": f"同系列不同型号（本机 {sorted(local)}，目标 {targets}）",
+            "detail": (
+                "Same architecture family but different models "
+                f"(local {sorted(local)}, target {targets})"
+            ),
             "targets": targets,
             "local": sorted(local),
         }
     return {
         "status": "mismatch",
         "detail": (
-            f"目标架构 {targets} 与本机 {sorted(local)} 不同代，"
-            "kernel 级问题无法在本机复现"
+            f"Target architectures {targets} are a different generation from "
+            f"local {sorted(local)}; kernel-level behavior cannot be reproduced "
+            "on this host"
         ),
         "targets": targets,
         "local": sorted(local),
@@ -461,21 +465,36 @@ def _locally_reproducible(
     non_linux: bool,
 ) -> dict[str, Any]:
     if non_linux:
-        return {"verdict": False, "reason": "问题限定在非 Linux 平台"}
+        return {
+            "verdict": False,
+            "reason": "The issue is limited to a non-Linux platform",
+        }
     if not reproduce:
-        return {"verdict": True, "reason": "复现不需要在目标 GPU 上执行 kernel"}
+        return {
+            "verdict": True,
+            "reason": "Reproduction does not require a kernel on the target GPU",
+        }
     if match["status"] == "unknown":
-        return {"verdict": False, "reason": "本机未检测到 AMD GPU"}
+        return {
+            "verdict": False,
+            "reason": "No AMD GPU was detected on the local host",
+        }
     if match["status"] in {"mismatch", "same_family"}:
         return {"verdict": False, "reason": _text(match["detail"])}
     if large_model:
-        return {"verdict": False, "reason": "涉及超大模型，工作站级显存不足"}
+        return {
+            "verdict": False,
+            "reason": "The model is too large for workstation-class VRAM",
+        }
     if topology == "multi_node":
-        return {"verdict": False, "reason": "需要多节点拓扑"}
+        return {"verdict": False, "reason": "A multi-node topology is required"}
     if topology == "multi_gpu" and gpu_count < 2:
         return {
             "verdict": False,
-            "reason": f"需要多 GPU 拓扑，本机仅检测到 {gpu_count} 张 GPU",
+            "reason": (
+                "A multi-GPU topology is required, but only "
+                f"{gpu_count} local GPU(s) were detected"
+            ),
         }
     return {"verdict": True, "reason": _text(match["detail"])}
 
@@ -489,23 +508,29 @@ def _reasons(
     large_model: bool,
 ) -> list[str]:
     labels = {
-        "packaging": "失败发生在打包/安装阶段，不触及设备",
-        "import": "失败发生在 import 阶段，不触及设备",
-        "config": "失败发生在配置解析阶段，不触及设备",
-        "api": "失败发生在服务/协议层，不触及设备",
-        "build": "失败发生在编译阶段，需要工具链（未必需要目标卡）",
-        "device_runtime": "失败发生在设备执行阶段，必须在目标 GPU 上复现",
-        "unknown": "无法从文本判断失败发生在哪一层",
+        "packaging": "Failure occurs during packaging or installation, before device use",
+        "import": "Failure occurs during import, before device use",
+        "config": "Failure occurs while parsing configuration, before device use",
+        "api": "Failure occurs at the service or protocol layer, before device use",
+        "build": (
+            "Failure occurs during compilation and requires a toolchain, but "
+            "not necessarily the target GPU"
+        ),
+        "device_runtime": (
+            "Failure occurs during device execution and must be reproduced on "
+            "the target GPU"
+        ),
+        "unknown": "The failure stage cannot be determined from the issue text",
     }
     reasons = [labels[failure_stage]]
     if targets:
-        reasons.append(f"目标架构：{', '.join(targets[:6])}")
+        reasons.append(f"Target architectures: {', '.join(targets[:6])}")
     if match["status"] in {"mismatch", "same_family"}:
         reasons.append(_text(match["detail"]))
     if large_model:
-        reasons.append("涉及超大模型，显存需求高")
+        reasons.append("The issue involves a very large model with high VRAM demand")
     if topology in {"multi_gpu", "multi_node"}:
-        reasons.append(f"需要 {topology} 拓扑")
+        reasons.append(f"A {topology} topology is required")
     if not validate:
-        reasons.append("当前证据未显示需要 GPU")
+        reasons.append("Current evidence does not indicate that a GPU is required")
     return reasons

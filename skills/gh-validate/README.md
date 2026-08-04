@@ -1,10 +1,13 @@
 # gh-validate
 
-`radeon-issue` Validate 阶段的薄交互层。它在相同条件下比较 baseline/fixed，
-先计算确定性门禁，再由完全分离的 Validate API 在新上下文中解释证据。
+A thin interaction layer over the `radeon-issue` Validate phase. It compares
+baseline and fixed results under equivalent conditions, evaluates deterministic
+gates first, and then asks the fully isolated Validate API to explain the
+evidence in a fresh context.
 
 ```bash
 radeon-issue resume <run-dir> --from-phase validate --stop-after validate
 ```
 
-`fix_confirmed` 为 true / false / null；缺少真实执行证据时只能是 null。
+`fix_confirmed` is true, false, or null. It must remain null when real execution
+evidence is unavailable.

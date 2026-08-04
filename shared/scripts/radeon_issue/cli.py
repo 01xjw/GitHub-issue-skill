@@ -124,7 +124,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor_parser.add_argument(
         "--mode",
-        choices=("reviewer", "end-to-end", "interactive", "issue"),
+        choices=("setup", "reviewer", "end-to-end", "interactive", "issue"),
         default="issue",
     )
 
@@ -351,11 +351,12 @@ def configure_opencode(args: argparse.Namespace) -> int:
     role = str(args.role)
     env = opencode_environment(role)
     reminder = (
-        "Implement 模型应优先选择强代码理解、结构化编辑和长上下文能力，"
-        "例如 DeepSeek Coder、MiniMax coding、GPT/Claude coding 类模型。"
+        "Choose an Implement model with strong code understanding, structured "
+        "editing, and long-context capability, such as a coding-focused "
+        "DeepSeek, MiniMax, GPT, or Claude model."
         if role == "implement"
-        else "Validate 模型应选择独立推理和代码审查能力，并且 provider/family "
-        "必须与 Implement 不同。"
+        else "Choose a Validate model with independent reasoning and code-review "
+        "capability. Its provider and family must differ from Implement."
     )
     print(reminder)
     if not args.skip_login:
@@ -409,7 +410,8 @@ def configure_opencode(args: argparse.Namespace) -> int:
         if not sys.stdin.isatty():
             raise ConfigError("--family is required in non-interactive mode")
         family = input(
-            "Model family (用于隔离检查，例如 deepseek/minimax/gpt/claude): "
+            "Model family (used for isolation checks, for example "
+            "deepseek/minimax/gpt/claude): "
         ).strip()
     path = configure_opencode_profile(role, model=model, family=family)
     print(f"Configured {role} through OpenCode.")
@@ -831,12 +833,16 @@ def doctor(mode: str = "issue") -> int:
                 "github-auth", "fail", str(error), fix="radeon-issue configure github"
             )
         )
-    if mode == "reviewer":
+    if mode in {"setup", "reviewer"}:
         checks.append(
             Diagnostic(
                 "local-gpu",
                 "skip",
-                "Reviewer is hardware-independent",
+                (
+                    "not part of first-time credential setup"
+                    if mode == "setup"
+                    else "Reviewer is hardware-independent"
+                ),
             )
         )
     else:
@@ -884,6 +890,7 @@ def doctor(mode: str = "issue") -> int:
     print("-" * 68)
     if not failed:
         command = {
+            "setup": "invoke the radeon-issue-fix Skill and choose a workflow",
             "reviewer": "radeon-issue review --preset amd-ai",
             "end-to-end": "radeon-issue solve <review-run>",
             "interactive": "radeon-issue interactive owner/repo --issue N",
@@ -933,16 +940,15 @@ def setup(args: argparse.Namespace) -> int:
             "setup is interactive; run these instead:\n  " + "\n  ".join(SETUP_COMMANDS)
         )
     print("radeon-issue setup")
-    print("A few questions. Keys and tokens are never printed or logged.\n")
+    print(
+        "This configures GitHub plus two isolated model roles:\n"
+        "  1. Implement — writes the proposed fix\n"
+        "  2. Validate  — independently reviews it\n"
+        "Keys and tokens are entered only in terminal login prompts; they are "
+        "never printed or logged.\n"
+    )
     mode = args.mode
-    if mode is None:
-        answer = input(
-            "Mode [reviewer/end-to-end/interactive] [reviewer]: "
-        ).strip().casefold()
-        mode = answer or "reviewer"
-        if mode not in {"reviewer", "end-to-end", "interactive"}:
-            raise ConfigError("mode must be reviewer, end-to-end, or interactive")
-    profiles = ("implement",) if mode == "reviewer" else PROFILE_NAMES
+    profiles = PROFILE_NAMES
 
     missing = [name for name in ("git", "gh") if shutil.which(name) is None]
     if missing:
@@ -980,16 +986,10 @@ def setup(args: argparse.Namespace) -> int:
     if backend == "opencode" and not has_opencode:
         raise ConfigError("OpenCode is not installed or not on PATH")
 
-    if mode == "reviewer":
-        print(
-            "\n[2/3] Model: Reviewer reuses Implement only for ambiguous semantic "
-            "classification; deterministic rules remain the default."
-        )
-    else:
-        print(
-            "\n[2/3] Models: one writes the fix, a second independently reviews it.\n"
-            "      They must use different providers so no model approves its own patch."
-        )
+    print(
+        "\n[2/3] Models: one writes the fix, a second independently reviews it.\n"
+        "      They must use different providers so no model approves its own patch."
+    )
     config, secrets = load_config(), _safe_secrets()
     for profile in profiles:
         if role_configured(config, secrets, profile) and not _ask_yes(
@@ -1016,8 +1016,18 @@ def setup(args: argparse.Namespace) -> int:
         config, secrets = load_config(), _safe_secrets()
 
     print("\n[3/3] Verifying.")
-    code = doctor(mode)
+    code = doctor("setup")
     if code == 0:
+        if mode is None:
+            answer = input(
+                "\nConfiguration is ready. Workflow "
+                "[reviewer/end-to-end/interactive] [interactive]: "
+            ).strip().casefold()
+            mode = answer or "interactive"
+            if mode not in {"reviewer", "end-to-end", "interactive"}:
+                raise ConfigError(
+                    "mode must be reviewer, end-to-end, or interactive"
+                )
         command = {
             "reviewer": "radeon-issue review --preset amd-ai",
             "end-to-end": "radeon-issue solve <review-run>",
@@ -1681,8 +1691,8 @@ def main(argv: list[str] | None = None) -> int:
         # so a specific remedy is never buried under a vaguer one.
         if "radeon-issue" not in str(error):
             print(
-                "Run `radeon-issue doctor` to see every check, or `radeon-issue setup` "
-                "to be guided through the fix.",
+                "Run `radeon-issue doctor --mode setup` to check credentials, or "
+                "`radeon-issue setup` to be guided through the fix.",
                 file=sys.stderr,
             )
         return 1

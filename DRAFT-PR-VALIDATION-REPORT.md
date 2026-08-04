@@ -24,3 +24,32 @@
 ## 当前状态
 
 三个 PR 均为 **Open Draft PR**，端到端验证已完成，当前 GitHub CI 检查全部通过。
+
+---
+
+# English Version
+
+Updated: 2026-08-05
+
+## Overview
+
+| Repository and issue | Draft PR | Change scope | Main change | Validation |
+| --- | --- | --- | --- | --- |
+| `ROCm/aiter` [#4423](https://github.com/ROCm/aiter/issues/4423) | [#4559](https://github.com/ROCm/aiter/pull/4559) | `CONTRIBUTE.md`, `+1/-1` | Updated Ruff from `0.15.7` to `0.16.0` so the contributor instructions match CI. | Black, Ruff, and repository dependency checks passed. |
+| `ROCm/ROCm` [#6563](https://github.com/ROCm/ROCm/issues/6563) | [#6575](https://github.com/ROCm/ROCm/pull/6575) | `docs/install/include/100-prerequisites.rst`, `+36/-0` | Clarified that udev, group, and reboot setup belongs on the host, while Docker must receive `/dev/kfd`, `/dev/dri`, and the host GPU group IDs. | Markdown, spelling, and ReadTheDocs checks passed. |
+| `ROCm/cvs` [#262](https://github.com/ROCm/cvs/issues/262) | [#289](https://github.com/ROCm/cvs/pull/289) | 2 files, `+10/-4` | Replaced the invalid `agfhc` CLI help examples with `agfhc_cvs` and added regression coverage. | Unit tests, container smoke tests, and ReadTheDocs checks passed. |
+
+## Short Description
+
+1. **AITER documentation version alignment**
+   This minimal documentation fix lets contributors reproduce the Ruff checks used by CI.
+
+2. **ROCm Docker permission guidance**
+   The update separates host setup from container setup and documents the required GPU devices and group permissions.
+
+3. **CVS CLI help correction**
+   The examples now use a real test-suite name, with an automated test preventing regressions.
+
+## Current Status
+
+All three changes are **open Draft PRs**. End-to-end validation is complete, and all current GitHub CI checks pass.

@@ -14,7 +14,7 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 from .config import (
@@ -35,10 +35,13 @@ from .gpu_requirements import classify_gpu_requirements
 from .llm import RoleClient
 from .patching import (
     PatchError,
+    SAFE_REPRO_BINARIES,
+    SHELL_OPERATOR_RE,
     affected_test_commands,
     apply_edits,
     git_diff,
     incremental_build_commands,
+    normalize_reproduction_commands,
     normalize_test_commands,
     rollback,
     run_tests,
@@ -57,7 +60,8 @@ from .validation import (
 SOURCE_SUFFIXES = {
     ".py", ".pyi", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp",
     ".cu", ".cuh", ".hip", ".rs", ".go", ".java", ".toml", ".yaml", ".yml",
-    ".cmake", ".sh",
+    ".cmake", ".sh", ".md", ".rst", ".txt", ".json", ".jsonc", ".ini", ".cfg",
+    ".ipynb",
 }
 SKIP_DIRS = {
     ".git", ".venv", "venv", "node_modules", "build", "dist", "__pycache__",
@@ -68,10 +72,6 @@ STOP_WORDS = {
     "issue", "radeon", "rocm", "should", "that", "their", "there", "this",
     "using", "when", "where", "which", "with", "would",
 }
-SAFE_REPRO_BINARIES = {
-    "python", "python3", "pytest", "cmake", "ninja", "make", "cargo", "ctest",
-}
-SHELL_OPERATOR_RE = re.compile(r"(?:&&|\|\||[|;<>&`])")
 FALLBACK_PHASE = {
     "reproduce": "locate",
     "implement": "plan",
@@ -81,6 +81,138 @@ FALLBACK_PHASE = {
 
 class PipelineError(RuntimeError):
     """A phase failed with an actionable, user-facing reason."""
+
+
+def _validate_plan_target_files(
+    checkout: Path,
+    value: Any,
+) -> list[dict[str, Any]]:
+    if not checkout.is_dir():
+        raise PipelineError("plan target validation requires an existing checkout")
+    if not isinstance(value, list) or not value:
+        raise PipelineError("plan target_files must be a non-empty array")
+
+    root = checkout.resolve()
+    seen: set[str] = set()
+    statuses: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item or item != item.strip():
+            errors.append(f"{item!r}: target must be one trimmed path string")
+            continue
+        if "\\" in item or any(character in item for character in "()[]{}<>"):
+            errors.append(f"{item!r}: target contains annotation characters")
+            continue
+        relative = PurePosixPath(item)
+        if (
+            relative.is_absolute()
+            or relative == PurePosixPath(".")
+            or ".." in relative.parts
+            or ".git" in relative.parts
+        ):
+            errors.append(f"{item!r}: target must stay inside the checkout")
+            continue
+        rendered = relative.as_posix()
+        if rendered in seen:
+            errors.append(f"{item!r}: duplicate target")
+            continue
+        seen.add(rendered)
+        candidate = (checkout / rendered).resolve()
+        if not candidate.is_relative_to(root):
+            errors.append(f"{item!r}: resolved target escapes the checkout")
+            continue
+        if candidate.exists() and not candidate.is_file():
+            errors.append(f"{item!r}: target exists but is not a file")
+            continue
+        if not candidate.exists() and not candidate.parent.is_dir():
+            errors.append(f"{item!r}: parent directory does not exist")
+            continue
+        statuses.append(
+            {
+                "path": rendered,
+                "exists": candidate.is_file(),
+                "new_file": not candidate.exists(),
+            }
+        )
+    if errors:
+        raise PipelineError("plan target_files are invalid: " + "; ".join(errors))
+    return statuses
+
+
+def _validation_gpu_requirements(
+    state: RunState,
+    issue: dict[str, Any],
+) -> dict[str, Any]:
+    """Read canonical child requirements, with legacy issue-score fallback."""
+    canonical = state.data.get("gpu_requirements")
+    if isinstance(canonical, dict):
+        return dict(canonical)
+    score = issue.get("score")
+    if isinstance(score, dict) and isinstance(score.get("gpu_requirements"), dict):
+        return dict(score["gpu_requirements"])
+    return {}
+
+
+def _planned_pr_draft(
+    issue: dict[str, Any],
+    plan: dict[str, Any],
+    reproduction: dict[str, Any],
+    compliance: dict[str, Any],
+) -> str:
+    targets = "\n".join(
+        f"- `{path}`" for path in plan.get("target_files", [])
+    )
+    validation = "\n".join(
+        f"- {_render_plan_value(value)}" for value in plan.get("validation", [])
+    )
+    risks = "\n".join(
+        f"- {_render_plan_value(value)}" for value in plan.get("risks", [])
+    ) or "- No additional risks recorded"
+    execution = reproduction.get("execution") or {}
+    title = str(issue.get("title") or f"Fix issue #{issue.get('number')}")
+    body = (
+        "# Draft pull request plan\n\n"
+        "## Proposed title\n\n"
+        f"`{title}`\n\n"
+        "## Issue\n\n"
+        f"Closes #{issue.get('number')}.\n\n"
+        "## Problem\n\n"
+        f"{plan.get('root_cause')}\n\n"
+        "## Planned approach\n\n"
+        f"{plan.get('selected_approach')}\n\n"
+        "## Planned files\n\n"
+        f"{targets}\n\n"
+        "## Baseline evidence\n\n"
+        f"- Status: `{execution.get('status')}`\n"
+        f"- Reproduction rate: `{execution.get('repro_rate')}`\n\n"
+        "## Planned validation\n\n"
+        f"{validation}\n\n"
+        "## Risks\n\n"
+        f"{risks}\n\n"
+        "## Implementation status\n\n"
+        "- [ ] Apply the approved structured changes\n"
+        "- [ ] Run the planned validation commands\n"
+        "- [ ] Obtain independent `fix_confirmed=true`\n"
+        "- [ ] Update this plan with actual changed files and results\n\n"
+        "## Disclosure\n\n"
+        "This change is planned with assistance from the radeon-issue automation. "
+        "No code has been modified at this gate; maintainer review remains "
+        "required.\n"
+    )
+    template = compliance.get("pr_template")
+    if template:
+        body += (
+            "\n---\n\n## Repository PR template\n\n"
+            + str(template).strip()
+            + "\n"
+        )
+    return body
+
+
+def _render_plan_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False)
 
 
 Selector = Callable[[list[dict[str, Any]]], dict[str, Any]]
@@ -604,7 +736,10 @@ class IssuePipeline:
         path_hints = set(
             match.replace("\\", "/")
             for match in re.findall(
-                r"(?:[\w.-]+/)+(?:[\w.-]+\.(?:py|cpp|cc|c|h|hpp|cu|hip|rs|go))",
+                r"(?:[\w.-]+/)*[\w.-]+\.(?:"
+                r"py|pyi|cpp|cc|c|h|hh|hpp|cu|cuh|hip|rs|go|java|"
+                r"toml|ya?ml|cmake|sh|md|rst|txt|jsonc?|ini|cfg|ipynb"
+                r")",
                 text,
                 re.I,
             )
@@ -758,7 +893,7 @@ class IssuePipeline:
         )
         supplied_commands = supplements.get("commands")
         commands = (
-            normalize_test_commands(supplied_commands)
+            normalize_reproduction_commands(supplied_commands)
             if supplied_commands is not None
             else self._extract_repro_commands(str(issue.get("body", "")))
         )
@@ -836,7 +971,9 @@ class IssuePipeline:
                 "\"kind\":\"bug_failure|expected_behavior_failure\"}. Commands "
                 "must be argv arrays, use only python/python3/pytest/cmake/ninja/"
                 "make/cargo/ctest, contain no shell operators, and must not install "
-                "system packages."
+                "system packages. Every argv string must be single-line and contain "
+                "no newline, carriage return, or NUL characters; for python -c, "
+                "encode the program as one line."
             ),
             user=json.dumps(
                 {
@@ -851,19 +988,11 @@ class IssuePipeline:
         )
         if not isinstance(response, dict):
             raise PipelineError("reproduction generator must return a JSON object")
-        commands = normalize_test_commands(response.get("commands", []))
-        safe: list[list[str]] = []
-        for command in commands:
-            if not command or Path(command[0]).name not in SAFE_REPRO_BINARIES:
-                raise PipelineError(
-                    "generated reproduction command uses a forbidden executable"
-                )
-            if any(SHELL_OPERATOR_RE.search(part) for part in command):
-                raise PipelineError(
-                    "generated reproduction command contains a shell operator"
-                )
-            safe.append(command)
-        return safe[:3]
+        try:
+            commands = normalize_reproduction_commands(response.get("commands", []))
+        except PatchError as error:
+            raise PipelineError(str(error)) from error
+        return commands[:3]
 
     def _extract_repro_commands(self, body: str) -> list[list[str]]:
         candidates: list[str] = []
@@ -888,7 +1017,7 @@ class IssuePipeline:
                 commands.append(argv)
             if len(commands) >= 3:
                 break
-        return commands
+        return normalize_reproduction_commands(commands)
 
     def _execute_reproduction(
         self, commands: list[list[str]], checkout: Path, logs_dir: Path
@@ -1022,7 +1151,11 @@ class IssuePipeline:
                 "Return one JSON object with root_cause, approaches (array), "
                 "selected_approach, target_files (array), risks (array), and "
                 "validation (array). Plan only; do not emit edits. Ground every "
-                "target file in the supplied location evidence. Every approach "
+                "target file in the supplied location evidence. target_files "
+                "must contain exact repository-relative POSIX paths only: one "
+                "path per entry, no descriptions, alternatives, annotations, or "
+                "parentheses. A new file is allowed only when its exact parent "
+                "directory already exists. Every approach "
                 "must distinguish root_cause_fix from mitigation and state risk "
                 "and estimated change size. For backend parity, use nv_reference "
                 "only as a behavioral reference and preserve ROCm semantics.\n\n"
@@ -1037,21 +1170,43 @@ class IssuePipeline:
         missing = required - set(plan)
         if missing:
             raise PipelineError(f"plan response missing fields: {sorted(missing)}")
+        checkout = Path(str(self.state.data.get("checkout", "")))
+        target_status = _validate_plan_target_files(
+            checkout,
+            plan.get("target_files"),
+        )
         payload = {
             "schema_version": "radeon-implementation-plan.v1",
             "task_id": self.state.config.get("task_id"),
             "evidence_status": "verified_baseline",
+            "target_files_verified": True,
+            "target_file_status": target_status,
             "created_at": utc_now(),
             **plan,
         }
         path = self.state.phase_dir("plan") / "implementation-plan.v1.json"
         _write_json(path, payload)
+        compliance = self._contribution_policy(checkout)
+        pr_draft_path = self.state.phase_dir("plan") / "pr-draft.md"
+        pr_draft_path.write_text(
+            _planned_pr_draft(
+                dict(issue or {}),
+                payload,
+                reproduction,
+                compliance,
+            ),
+            encoding="utf-8",
+        )
         self.state.record_artifact("implementation_plan", path)
+        self.state.record_artifact("pr_draft_plan", pr_draft_path)
         log.write(
             f"Plan selected approach with {len(payload.get('target_files') or [])} target files"
         )
         return (
-            {"implementation_plan": str(path)},
+            {
+                "implementation_plan": str(path),
+                "pr_draft": str(pr_draft_path),
+            },
             {"target_files": len(payload.get("target_files") or [])},
         )
 
@@ -1413,11 +1568,7 @@ class IssuePipeline:
         integrity_passed = (
             change_set.get("test_integrity", {}).get("passed") is True
         )
-        requirements = (
-            (issue.get("score") or {}).get("gpu_requirements")
-            if isinstance(issue.get("score"), dict)
-            else {}
-        ) or {}
+        requirements = _validation_gpu_requirements(self.state, issue)
         test_types = [str(value) for value in requirements.get("test_types", [])]
         specialized_required = requires_specialized_validation(test_types)
         specialized_raw = None
@@ -1571,6 +1722,9 @@ class IssuePipeline:
             "changed_files": change_set.get("changed_files", []),
             "validation_ref": str(
                 self.state.phase_dir("validate") / "validation-report.v1.json"
+            ),
+            "planned_pr_draft_ref": str(
+                self.state.phase_dir("plan") / "pr-draft.md"
             ),
             "pr_body_ref": str(body_path),
             "publication": publish_data,

@@ -49,12 +49,21 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
         "- Decisions: " + _counts(summary["decisions"]),
         "- Types: " + _counts(summary["types"]),
         "- Difficulties: " + _counts(summary["difficulties"]),
+        (
+            "- Target-scope skips: "
+            f"{int(completeness.get('issues_scope_skipped') or 0)} "
+            f"of {int(completeness.get('issues_discovered') or completeness['issues_collected'])} "
+            "discovered issues"
+        ),
         "",
         "## Repository completeness",
         "",
-        "| Repository | Complete | Collected | Reviewed | Errors |",
-        "|---|---:|---:|---:|---:|",
+        "| Repository | Complete | Discovered | Scope skipped | Collected | Reviewed | Errors |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
+    target_scope = report.get("target_scope")
+    if isinstance(target_scope, Mapping):
+        lines.insert(4, f"- Target scope: `{_scope_text(target_scope)}`")
     for repository in report["repositories"]:
         lines.append(
             "| "
@@ -62,6 +71,8 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
                 (
                     _md(repository["repo"]),
                     "yes" if repository["complete"] else "no",
+                    str(repository.get("discovered", repository["collected"])),
+                    str(repository.get("scope_skipped", 0)),
                     str(repository["collected"]),
                     str(repository["reviewed"]),
                     str(len(repository["errors"])),
@@ -138,6 +149,18 @@ def render_markdown_report(report: Mapping[str, Any]) -> str:
             )
         lines.append("")
     return "\n".join(lines)
+
+
+def _scope_text(scope: Mapping[str, Any]) -> str:
+    gpus = scope.get("display_gpus")
+    rendered_gpus = (
+        ", ".join(str(value) for value in gpus)
+        if isinstance(gpus, list) and gpus
+        else "all GPUs"
+    )
+    rocm = scope.get("rocm_major_minor")
+    rendered_rocm = f"ROCm {rocm}" if rocm else "all ROCm"
+    return f"{rendered_gpus}; {rendered_rocm}"
 
 
 def write_reports(

@@ -31,6 +31,7 @@ from .screening import (
 )
 from .reports import render_markdown_report
 from .contracts import validate_contract
+from .review_scope import ReviewTargetScope, issue_in_review_scope
 from .state import RunState, atomic_write_json, atomic_write_text, read_json
 
 Clock = Callable[[], datetime]
@@ -254,6 +255,7 @@ class ReviewerPipeline:
         *,
         repos: Sequence[str] | Iterable[str],
         days: int = 7,
+        target_scope: ReviewTargetScope | None = None,
         llm_client: Any | None = None,
         llm_confidence_threshold: float = DEFAULT_LOW_CONFIDENCE_THRESHOLD,
         clock: Clock | None = None,
@@ -264,6 +266,7 @@ class ReviewerPipeline:
         self.github = github
         self.repos = _repositories(repos)
         self.days = days
+        self.target_scope = target_scope
         self.reviewer = Reviewer(
             None,
             llm_client=llm_client,
@@ -305,6 +308,7 @@ class ReviewerPipeline:
 
     def phase_collect(self) -> tuple[dict[str, Any], dict[str, Any]]:
         issues: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
         repositories: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         collector = Reviewer(self.github)
@@ -320,7 +324,9 @@ class ReviewerPipeline:
                     {
                         "repo": repo,
                         "complete": False,
+                        "discovered": 0,
                         "collected": 0,
+                        "scope_skipped": 0,
                         "manifest": None,
                         "errors": [failure],
                     }
@@ -328,9 +334,28 @@ class ReviewerPipeline:
                 continue
 
             enriched: list[dict[str, Any]] = []
+            repo_skipped: list[dict[str, Any]] = []
             repo_errors: list[dict[str, Any]] = []
             for issue in collected:
                 value = dict(issue)
+                if self.target_scope is not None:
+                    scope_decision = issue_in_review_scope(
+                        value,
+                        self.target_scope,
+                    )
+                    if not scope_decision.keep:
+                        skipped_item = {
+                            "repo": repo,
+                            "number": _possible_issue_number(value),
+                            "title": str(value.get("title") or ""),
+                            "url": str(
+                                value.get("html_url") or value.get("url") or ""
+                            ),
+                            "scope": scope_decision.to_dict(),
+                        }
+                        repo_skipped.append(skipped_item)
+                        skipped.append(skipped_item)
+                        continue
                 enrich = getattr(self.github, "enrich_issue", None)
                 if callable(enrich):
                     try:
@@ -369,7 +394,9 @@ class ReviewerPipeline:
                 {
                     "repo": repo,
                     "complete": complete,
+                    "discovered": len(collected),
                     "collected": len(enriched),
+                    "scope_skipped": len(repo_skipped),
                     "manifest": _json_safe(manifest),
                     "errors": repo_errors,
                 }
@@ -379,8 +406,12 @@ class ReviewerPipeline:
             "schema_version": "review-collection.v1",
             "generated_at": _iso(self.clock()),
             "repositories_requested": self.repos,
+            "target_scope": (
+                self.target_scope.to_dict() if self.target_scope is not None else None
+            ),
             "repositories": repositories,
             "issues": issues,
+            "skipped": skipped,
             "errors": errors,
         }
         validate_contract(payload)
@@ -391,7 +422,11 @@ class ReviewerPipeline:
             {"collection": str(destination)},
             {
                 "repositories": len(self.repos),
+                "discovered": sum(
+                    int(item.get("discovered") or 0) for item in repositories
+                ),
                 "issues": len(issues),
+                "scope_skipped": len(skipped),
                 "errors": len(errors),
             },
         )
@@ -439,8 +474,10 @@ class ReviewerPipeline:
                     "complete": bool(source.get("complete"))
                     and not repo_errors
                     and reviewed == collected,
+                    "discovered": int(source.get("discovered") or collected),
                     "collected": collected,
                     "reviewed": reviewed,
+                    "scope_skipped": int(source.get("scope_skipped") or 0),
                     "manifest": source.get("manifest"),
                     "errors": repo_errors,
                 }
@@ -452,6 +489,8 @@ class ReviewerPipeline:
             repositories=repositories,
             records=records,
             errors=errors,
+            target_scope=collection.get("target_scope"),
+            skipped=list(collection.get("skipped") or []),
         )
         validate_review_report(report)
         validate_contract(report)
@@ -485,6 +524,7 @@ class ReviewerPipeline:
                 "source": str(json_destination),
                 "renderer": "cursor",
                 "fallback": str(markdown_destination),
+                "target_scope": report.get("target_scope"),
             },
         )
         return (
@@ -495,6 +535,9 @@ class ReviewerPipeline:
             {
                 "records": int(report["summary"]["total"]),
                 "complete": bool(report["completeness"]["complete"]),
+                "scope_skipped": int(
+                    report["completeness"].get("issues_scope_skipped") or 0
+                ),
             },
         )
 
@@ -558,17 +601,27 @@ def _build_report(
     repositories: list[dict[str, Any]],
     records: list[dict[str, Any]],
     errors: list[dict[str, Any]],
+    target_scope: Any = None,
+    skipped: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     decisions = Counter(record["decision"]["status"] for record in records)
     types = Counter(record["classification"]["type"] for record in records)
     difficulties = Counter(record["difficulty"]["level"] for record in records)
     complete_count = sum(bool(item["complete"]) for item in repositories)
     collected = sum(int(item["collected"]) for item in repositories)
+    discovered = sum(
+        int(item.get("discovered") or item["collected"]) for item in repositories
+    )
+    scope_skipped = sum(
+        int(item.get("scope_skipped") or 0) for item in repositories
+    )
     return {
         "schema_version": REVIEW_REPORT_SCHEMA,
         "generated_at": generated_at,
+        "target_scope": target_scope,
         "repositories": repositories,
         "records": records,
+        "skipped": list(skipped or []),
         "summary": {
             "total": len(records),
             "decisions": {
@@ -588,6 +641,8 @@ def _build_report(
             "repositories_requested": len(requested),
             "repositories_complete": complete_count,
             "repositories_failed": len(requested) - complete_count,
+            "issues_discovered": discovered,
+            "issues_scope_skipped": scope_skipped,
             "issues_collected": collected,
             "issues_reviewed": len(records),
         },

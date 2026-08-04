@@ -25,6 +25,7 @@ from .config import (
     configure_opencode_profile,
     configure_profile,
     opencode_environment,
+    opencode_data_home,
     load_config,
     load_bootstrap,
     load_secrets,
@@ -46,6 +47,7 @@ from .llm import build_clients, build_role_client
 from .coordinator import EndToEndCoordinator
 from .pipeline import IssuePipeline, Pipeline, PipelineError
 from .repositories import load_presets, resolve_repositories
+from .review_scope import ReviewTargetScope, resolve_review_target_scope
 from .reviewer import Reviewer, ReviewerPipeline
 from .screening import validate_review_report
 from .state import PHASE_NAMES, RunState, atomic_write_json, read_json
@@ -148,6 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="explicit owner/repo; repeatable and mergeable with presets",
     )
     review.add_argument("--days", type=int, default=7)
+    review.add_argument(
+        "--target-gpu",
+        default="local",
+        help="Reviewer GPU scope: local (default), all, a gfx ID, or product such as MI355",
+    )
+    review.add_argument(
+        "--target-rocm",
+        default="local",
+        help="Reviewer ROCm scope: local (default), all, or MAJOR.MINOR",
+    )
     review.add_argument("--run-dir", type=Path)
     review.add_argument("--output-parent", type=Path, default=Path.cwd())
     review.add_argument(
@@ -334,15 +346,77 @@ def configure_github(args: argparse.Namespace) -> int:
         )
         token = ""
     else:
-        process = subprocess.run(
-            ["gh", "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"],
-            check=False,
+        print(
+            "GitHub device login (headless Notebook):\n"
+            "  1. Copy the one-time code printed by `gh` below.\n"
+            "  2. Open https://github.com/login/device in a browser on your own host.\n"
+            "  3. Enter the code and keep this terminal open until verification "
+            "completes.\n"
+            "The Notebook will print the URL instead of trying to open a browser."
         )
+        login_env = dict(os.environ)
+        browser = shutil.which("echo")
+        if browser:
+            login_env["GH_BROWSER"] = browser
+        command = [
+            "gh",
+            "auth",
+            "login",
+            "--hostname",
+            "github.com",
+            "--git-protocol",
+            "https",
+            "--web",
+        ]
+        for attempt in range(1, 4):
+            if attempt > 1:
+                print(f"Requesting a new GitHub one-time code (attempt {attempt}/3).")
+            process = subprocess.run(command, env=login_env, check=False)
+            if process.returncode == 0:
+                break
+            if (
+                attempt == 3
+                or not sys.stdin.isatty()
+                or not _ask_yes(
+                    "GitHub device login did not complete. Request a new code?"
+                )
+            ):
+                break
     if process.returncode != 0:
         raise ConfigError("gh auth login failed")
     user = GitHubCLI().auth_user()
     print(f"GitHub authentication verified for {user}.")
     return 0
+
+
+def _opencode_auth_providers(role: str) -> list[str]:
+    auth_path = opencode_data_home(role) / "opencode" / "auth.json"
+    payload = read_json(auth_path, {})
+    if not isinstance(payload, dict):
+        return []
+    return sorted(
+        str(provider)
+        for provider, credential in payload.items()
+        if str(provider).strip() and isinstance(credential, dict)
+    )
+
+
+def _prompt_numbered_choice(
+    *,
+    label: str,
+    choices: list[str],
+    allow_exact_model: bool = False,
+) -> str:
+    while True:
+        suffix = " or exact provider/model" if allow_exact_model else ""
+        answer = input(f"{label} number{suffix}: ").strip()
+        if answer.isdigit():
+            index = int(answer)
+            if 1 <= index <= len(choices):
+                return choices[index - 1]
+        if allow_exact_model and "/" in answer:
+            return answer
+        print(f"Enter a number from 1 to {len(choices)}{suffix}.")
 
 
 def configure_opencode(args: argparse.Namespace) -> int:
@@ -359,6 +433,7 @@ def configure_opencode(args: argparse.Namespace) -> int:
         "capability. Its provider and family must differ from Implement."
     )
     print(reminder)
+    providers_before = set(_opencode_auth_providers(role))
     if not args.skip_login:
         print(
             f"Starting isolated `opencode auth login` for {role}. "
@@ -390,30 +465,97 @@ def configure_opencode(args: argparse.Namespace) -> int:
         for line in models_result.stdout.splitlines()
         if "/" in line and not line.lstrip().startswith(("Error", "\x1b"))
     ]
+    providers = _opencode_auth_providers(role)
+    new_providers = sorted(set(providers) - providers_before)
     model = str(args.model or "").strip()
     if not model:
         if not sys.stdin.isatty():
             raise ConfigError("--model is required in non-interactive mode")
-        if models:
-            print("Available models for this isolated auth store:")
-            for index, candidate in enumerate(models[:40], 1):
+        if len(new_providers) == 1:
+            active_provider = new_providers[0]
+        elif len(providers) == 1:
+            active_provider = providers[0]
+        elif providers:
+            print("Authenticated providers in this isolated store:")
+            for index, provider in enumerate(providers, 1):
+                print(f"  {index:>2}. {provider}")
+            active_provider = _prompt_numbered_choice(
+                label="Provider",
+                choices=providers,
+            )
+        else:
+            active_provider = ""
+        provider_models = [
+            candidate
+            for candidate in models
+            if not active_provider
+            or candidate.split("/", 1)[0] == active_provider
+        ]
+        if provider_models:
+            heading = (
+                f"Available models for authenticated provider {active_provider}:"
+                if active_provider
+                else "Available models for this isolated auth store:"
+            )
+            print(heading)
+            for index, candidate in enumerate(provider_models[:40], 1):
                 print(f"  {index:>2}. {candidate}")
-        model = input("Model (provider/model): ").strip()
+            model = _prompt_numbered_choice(
+                label="Model",
+                choices=provider_models[:40],
+                allow_exact_model=True,
+            )
+        else:
+            if active_provider:
+                print(
+                    f"OpenCode returned no registered models for {active_provider}. "
+                    "Enter an exact provider/model ID supported by the API."
+                )
+            model = input("Model (provider/model): ").strip()
     if "/" not in model:
         raise ConfigError("OpenCode model must use provider/model format")
-    if models and model not in models:
-        raise ConfigError(
-            f"model {model!r} was not returned by `opencode models` for {role}"
+    was_unlisted = model not in models
+    if was_unlisted:
+        print(
+            f"Model {model!r} is not in OpenCode's built-in catalog. "
+            "Registering the exact ID in this role's isolated config. "
+            "The provider API must support this model."
         )
     family = str(args.family or "").strip()
     if not family:
         if not sys.stdin.isatty():
             raise ConfigError("--family is required in non-interactive mode")
-        family = input(
-            "Model family (used for isolation checks, for example "
-            "deepseek/minimax/gpt/claude): "
-        ).strip()
-    path = configure_opencode_profile(role, model=model, family=family)
+        suggested_family = model.split("/", 1)[0]
+        family = (
+            input(
+                "Model family (used for isolation checks) "
+                f"[{suggested_family}]: "
+            ).strip()
+            or suggested_family
+        )
+    path = configure_opencode_profile(
+        role,
+        model=model,
+        family=family,
+        register_model=True,
+    )
+    refreshed = subprocess.run(
+        ["opencode", "models"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if (
+        refreshed.returncode != 0
+        or model not in {line.strip() for line in refreshed.stdout.splitlines()}
+    ):
+        raise ConfigError(
+            f"registered model {model!r}, but OpenCode still did not expose it"
+        )
+    if was_unlisted:
+        print(f"Registered custom OpenCode model: {model}")
     print(f"Configured {role} through OpenCode.")
     print(f"  model: {model}")
     print(f"  config: {path}")
@@ -833,15 +975,27 @@ def doctor(mode: str = "issue") -> int:
                 "github-auth", "fail", str(error), fix="radeon-issue configure github"
             )
         )
-    if mode in {"setup", "reviewer"}:
+    if mode == "setup":
         checks.append(
             Diagnostic(
                 "local-gpu",
                 "skip",
+                "not part of first-time credential setup",
+            )
+        )
+    elif mode == "reviewer":
+        hardware = detect_local_hardware()
+        targets = list(hardware.architectures)
+        if hardware.rocm_version:
+            targets.append(f"ROCm {hardware.rocm_version}")
+        checks.append(
+            Diagnostic(
+                "review-target",
+                "ok" if targets else "skip",
                 (
-                    "not part of first-time credential setup"
-                    if mode == "setup"
-                    else "Reviewer is hardware-independent"
+                    ", ".join(targets)
+                    if targets
+                    else "no local target detected; choose an explicit GPU or all"
                 ),
             )
         )
@@ -1180,6 +1334,16 @@ def review_new(args: argparse.Namespace) -> int:
     if args.days < 1:
         raise ConfigError("--days must be at least 1")
     repos = resolve_repositories(explicit=args.repos, presets=args.preset)
+    hardware = detect_local_hardware()
+    try:
+        target_scope = resolve_review_target_scope(
+            gpu=args.target_gpu,
+            rocm=args.target_rocm,
+            hardware=hardware,
+        )
+    except ValueError as error:
+        raise ConfigError(str(error)) from error
+    print(f"Reviewer target scope: {target_scope.describe()}")
     state = RunState.create(
         None,
         mode="reviewer",
@@ -1190,6 +1354,9 @@ def review_new(args: argparse.Namespace) -> int:
         config={
             "llm_threshold": args.llm_threshold,
             "deterministic_only": bool(args.deterministic_only),
+            "target_gpu": args.target_gpu,
+            "target_rocm": args.target_rocm,
+            "target_scope": target_scope.to_dict(),
         },
     )
     llm_client = None
@@ -1203,6 +1370,7 @@ def review_new(args: argparse.Namespace) -> int:
         GitHubCLI(),
         repos=repos,
         days=args.days,
+        target_scope=target_scope,
         llm_client=llm_client,
         llm_confidence_threshold=args.llm_threshold,
     )
@@ -1586,6 +1754,12 @@ def resume(args: argparse.Namespace) -> int:
     state = RunState.open(args.run_dir)
     stored = state.config
     if state.mode == "reviewer":
+        scope_data = stored.get("target_scope")
+        target_scope = (
+            ReviewTargetScope.from_dict(scope_data)
+            if isinstance(scope_data, dict)
+            else None
+        )
         llm_client = None
         if not stored.get("deterministic_only", False):
             config, secrets = require_role_configuration("implement")
@@ -1597,6 +1771,7 @@ def resume(args: argparse.Namespace) -> int:
             GitHubCLI(),
             repos=stored.get("repos") or [],
             days=int(stored.get("days", 7)),
+            target_scope=target_scope,
             llm_client=llm_client,
             llm_confidence_threshold=float(
                 stored.get("llm_threshold", 0.70)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -17,6 +18,7 @@ from radeon_issue.config import (  # noqa: E402
     contains_secret,
     load_config,
     load_secrets,
+    opencode_config_home,
     opencode_data_home,
     redact_text,
     render_runtime_registry,
@@ -127,6 +129,30 @@ class ConfigTests(unittest.TestCase):
         config["validate_model"] = "minimax/other"
         config["validate_family"] = "other"
         self.assertTrue(validate_separation(config, {}))
+
+    def test_unlisted_opencode_model_is_registered_in_isolated_config(self) -> None:
+        configure_opencode_profile(
+            "implement",
+            model="deepseek/deepseek-v4-pro",
+            family="deepseek-v4",
+            register_model=True,
+        )
+
+        role_config = json.loads(
+            (
+                opencode_config_home("implement")
+                / "opencode"
+                / "opencode.json"
+            ).read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(
+            "deepseek-v4-pro",
+            role_config["provider"]["deepseek"]["models"]["deepseek-v4-pro"][
+                "name"
+            ],
+        )
+        self.assertEqual("deny", role_config["permission"]["bash"])
 
 
 if __name__ == "__main__":

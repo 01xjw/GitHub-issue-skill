@@ -2,9 +2,11 @@
 
 A standalone GitHub Issue workflow for AMD and ROCm projects with three modes:
 
-- **Reviewer** performs hardware-independent semantic review across one or more
-  repositories and writes JSON and Markdown reports. Cursor can additionally
-  render the JSON as a Canvas.
+- **Reviewer** performs target-scoped semantic review across one or more
+  repositories. It defaults to the detected local GPU and ROCm major.minor,
+  while users can replace the GPU target (for example with MI355) or select all
+  AMD/ROCm hardware. It writes JSON and Markdown reports; Cursor can
+  additionally render the JSON as a Canvas.
 - **End-to-End** adds local GPU eligibility to a Reviewer report, lets the user
   select issues, and solves only work that can be reproduced locally.
 - **Interactive** takes one user-selected issue through gated Locate,
@@ -19,7 +21,7 @@ separate service or orchestration pipeline.
 - Exact UTC `created_at` collection windows.
 - Bug, Feature Gap, and Feature New classification with quoted evidence,
   difficulty, value, risk, and accepted/deferred/dropped decisions.
-- Hardware-independent review separated from local GPU eligibility.
+- Target-scoped discovery separated from authoritative local GPU eligibility.
 - Two isolated model roles: Implement proposes a fix and Validate independently
   reviews it.
 - Exact `old_string` to `new_string` structured edits with path and ambiguity
@@ -36,7 +38,8 @@ separate service or orchestration pipeline.
 
 This is a local, single-user, sequential workflow:
 
-- Reviewer can run without a GPU.
+- Reviewer defaults to local GPU/ROCm scope, but can run without a GPU by using
+  an explicit target or `all`.
 - End-to-End solves only explicitly selected issues that match the available
   Linux AMD GPU and topology. Other issues receive an explicitly `unverified`
   advisory plan.
@@ -60,8 +63,9 @@ Required:
   - two isolated OpenCode provider logins, recommended; or
   - two OpenAI-compatible API endpoints and keys
 
-Reviewer does not require a GPU. End-to-End and Interactive execution require
-an AMD GPU detectable through KFD sysfs or `rocminfo`.
+Reviewer can use an explicit target when no local GPU is available. End-to-End
+and Interactive execution require an AMD GPU detectable through KFD sysfs or
+`rocminfo`.
 
 Optional:
 
@@ -73,6 +77,19 @@ The runtime engine otherwise uses only the Python standard library. OpenCode is
 not mandatory when both roles use direct APIs.
 
 ## Installation
+
+In a Notebook environment where the repository is already provided:
+
+```bash
+cd <notebook-provided-repository-root>
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+No clone, pull, or source synchronization is required inside the Notebook.
+`install.sh` completes the project-side preparation.
+
+For a standalone environment:
 
 ```bash
 git clone https://github.com/01xjw/GitHub-issue-skill.git
@@ -232,6 +249,15 @@ radeon-issue configure opencode --role validate
 Choose a strong coding model for Implement and an independent reasoning or code
 review model for Validate. Their providers and model families must differ.
 
+After `opencode auth login`, setup reads the authenticated provider from the
+role's isolated auth store, filters `opencode models` to that provider, and
+prints a numbered list. Entering a number selects the complete
+`provider/model-id`; an exact ID can still be typed for an API model absent from
+the list. OpenCode's registered catalog is not necessarily the provider API's
+complete model list, so an unlisted ID is registered in the isolated
+`opencode.json` and the catalog is refreshed. The provider API must still
+support that exact ID when the first model call runs.
+
 For non-interactive model selection after authentication:
 
 ```bash
@@ -271,11 +297,17 @@ Validate must use a different endpoint, model, family, and real key value.
 
 ### GitHub
 
-Browser or device flow:
+Headless device flow:
 
 ```bash
 radeon-issue configure github
 ```
+
+The CLI prints a one-time code and asks the user to open
+https://github.com/login/device in a browser on their own host. In a Notebook,
+it prints the URL instead of trying to launch `xdg-open`; keep the terminal open
+until authorization completes. If requesting the code hits a transient network
+failure, the CLI can request a new code up to three times without leaving setup.
 
 Token through stdin:
 
@@ -312,7 +344,14 @@ prints keys or key-derived hashes.
 Reviewer:
 
 ```bash
-radeon-issue review --preset amd-ai --repo owner/repo --days 7
+radeon-issue review --preset amd-ai --repo owner/repo --days 7 \
+  --target-gpu local --target-rocm local
+
+# Search for another GPU while retaining local ROCm major.minor
+radeon-issue review --preset amd-ai --target-gpu MI355
+
+# Legacy broad review
+radeon-issue review --preset amd-ai --target-gpu all --target-rocm all
 ```
 
 End-to-End:
@@ -457,7 +496,9 @@ by atomic replacement.
 
 ## Hardware gates
 
-- Reviewer is fully hardware-independent.
+- Reviewer uses a conservative target scope before enrichment: exact GPU,
+  same-family, matching ROCm major.minor, and generic Issues are retained.
+  Explicit incompatible targets are skipped and reported.
 - End-to-End compares issue requirements with every detected local AMD gfx,
   topology, and validation type.
 - Only `ready_to_reproduce` work can enter IssuePipeline after user approval.
@@ -515,3 +556,8 @@ bash tests/e2e_dry_run.sh
 
 Tests use mock GitHub and LLM clients plus temporary local Git repositories.
 They do not access public GitHub or create real pull requests.
+
+For production-equivalent OpenCode end-user acceptance, source synchronization,
+maintainer red/green validation, exact-commit Pod trials, and sandbox
+publication, follow the internal
+[real-world validation checklist](REAL-WORLD-VALIDATION-CHECKLIST.md).

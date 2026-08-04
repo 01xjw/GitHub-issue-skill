@@ -478,7 +478,11 @@ def configure_profile(
     return saved_config, saved_secrets
 
 
-def _prepare_opencode_storage(profile: str) -> None:
+def _prepare_opencode_storage(
+    profile: str,
+    *,
+    registered_model: str | None = None,
+) -> None:
     data_home = opencode_data_home(profile)
     config_home = opencode_config_home(profile)
     data_home.mkdir(parents=True, exist_ok=True)
@@ -496,6 +500,17 @@ def _prepare_opencode_storage(profile: str) -> None:
             "question": "deny",
         },
     }
+    if registered_model:
+        provider, model_id = registered_model.split("/", 1)
+        role_config["provider"] = {
+            provider: {
+                "models": {
+                    model_id: {
+                        "name": model_id,
+                    }
+                }
+            }
+        }
     _atomic_write(
         config_home / "opencode" / "opencode.json",
         json.dumps(role_config, ensure_ascii=False, indent=2) + "\n",
@@ -508,6 +523,7 @@ def configure_opencode_profile(
     *,
     model: str,
     family: str,
+    register_model: bool = False,
     config_file: Path | None = None,
 ) -> Path:
     if profile not in PROFILE_NAMES:
@@ -529,7 +545,10 @@ def configure_opencode_profile(
             f"{profile}_opencode_config_home": str(opencode_config_home(profile)),
         }
     )
-    _prepare_opencode_storage(profile)
+    _prepare_opencode_storage(
+        profile,
+        registered_model=model if register_model else None,
+    )
     if all(str(config.get(f"{name}_model", "")).strip() for name in PROFILE_NAMES):
         errors = validate_separation(config, load_secrets())
         if errors:

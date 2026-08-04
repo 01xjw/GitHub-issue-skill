@@ -96,6 +96,10 @@ def validate_review_report(report: Mapping[str, Any]) -> None:
         raise ValueError("records must be a list")
     if not isinstance(errors, list):
         raise ValueError("errors must be a list")
+    if data.get("target_scope") is not None:
+        _mapping(data.get("target_scope"), "target_scope")
+    if "skipped" in data and not isinstance(data.get("skipped"), list):
+        raise ValueError("skipped must be a list")
     for entry in repositories:
         item = _mapping(entry, "repository result")
         _nonempty_string(item.get("repo"), "repository result repo")
@@ -103,6 +107,9 @@ def validate_review_report(report: Mapping[str, Any]) -> None:
             raise ValueError("repository result complete must be boolean")
         for name in ("collected", "reviewed"):
             _nonnegative_int(item.get(name), f"repository result {name}")
+        for name in ("discovered", "scope_skipped"):
+            if name in item:
+                _nonnegative_int(item.get(name), f"repository result {name}")
         if not isinstance(item.get("errors"), list):
             raise ValueError("repository result errors must be a list")
 
@@ -125,6 +132,9 @@ def validate_review_report(report: Mapping[str, Any]) -> None:
         "issues_reviewed",
     ):
         _nonnegative_int(completeness.get(name), f"completeness.{name}")
+    for name in ("issues_discovered", "issues_scope_skipped"):
+        if name in completeness:
+            _nonnegative_int(completeness.get(name), f"completeness.{name}")
     if completeness.get("issues_reviewed") != len(records):
         raise ValueError("completeness.issues_reviewed must equal record count")
 

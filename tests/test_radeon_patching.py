@@ -9,9 +9,33 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 
 from radeon_issue.patching import (  # noqa: E402
+    PatchError,
     affected_test_commands,
+    normalize_reproduction_commands,
     test_integrity_findings,
 )
+
+
+class ReproductionCommandValidationTests(unittest.TestCase):
+    def test_allowed_command_is_normalized(self) -> None:
+        self.assertEqual(
+            [["python3", "-m", "pytest", "-q"]],
+            normalize_reproduction_commands(
+                [["python3", "-m", "pytest", "-q"]]
+            ),
+        )
+
+    def test_forbidden_binary_and_shell_operator_are_rejected(self) -> None:
+        with self.assertRaisesRegex(PatchError, "forbidden executable"):
+            normalize_reproduction_commands([["bash", "-c", "id"]])
+        with self.assertRaisesRegex(PatchError, "shell operator"):
+            normalize_reproduction_commands([["python3", "-c", "print(1);id"]])
+
+    def test_nul_and_newline_are_rejected(self) -> None:
+        for value in ("bad\x00value", "bad\nvalue"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(PatchError, "invalid character"):
+                    normalize_reproduction_commands([["python3", value]])
 
 
 class AffectedTestCommandTests(unittest.TestCase):

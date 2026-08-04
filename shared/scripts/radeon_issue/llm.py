@@ -176,51 +176,50 @@ class OpenCodeRoleClient:
             self.model,
             "--dir",
             str(self.trace_dir.parent.parent),
-            prompt,
         ]
         try:
             process = subprocess.Popen(
                 command,
                 env=env,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                bufsize=1,
             )
         except OSError as error:
             raise LLMError(f"could not start opencode: {error}") from error
-        assert process.stdout is not None
         text_parts: list[str] = []
         events: list[dict[str, Any]] = []
         try:
-            for raw in process.stdout:
-                line = raw.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(event, dict):
-                    events.append(event)
-                    if event.get("type") == "text":
-                        text = str((event.get("part") or {}).get("text") or "")
-                        if text:
-                            text_parts.append(text)
-                            print(
-                                f"[opencode:{self.role}] {text[:240]}",
-                                file=sys.stderr,
-                                flush=True,
-                            )
-            returncode = process.wait(timeout=self.timeout)
+            stdout, stderr = process.communicate(input=prompt, timeout=self.timeout)
         except subprocess.TimeoutExpired as error:
             process.kill()
+            process.communicate()
             raise LLMError(f"opencode {self.role} timed out after {self.timeout}s") from error
-        stderr = process.stderr.read() if process.stderr else ""
+        returncode = int(process.returncode or 0)
         if returncode != 0:
             raise LLMError(
                 f"opencode {self.role} exited {returncode}: {stderr[-500:]}"
             )
+        for raw in stdout.splitlines():
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+                if event.get("type") == "text":
+                    text = str((event.get("part") or {}).get("text") or "")
+                    if text:
+                        text_parts.append(text)
+                        print(
+                            f"[opencode:{self.role}] {text[:240]}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
         content = "".join(text_parts).strip()
         if not content:
             raise LLMError(f"opencode {self.role} returned no text event")

@@ -15,6 +15,7 @@ from radeon_issue.contracts import validate_contract  # noqa: E402
 from radeon_issue.hardware import LocalHardware, require_arch  # noqa: E402
 from radeon_issue.pipeline import IssuePipeline, PipelineError  # noqa: E402
 from radeon_issue.reviewer import Reviewer, ReviewerPipeline  # noqa: E402
+from radeon_issue.review_scope import resolve_review_target_scope  # noqa: E402
 from radeon_issue.state import RunState, read_json  # noqa: E402
 from radeon_issue.validation import (  # noqa: E402
     ArtifactValidationAdapter,
@@ -24,6 +25,7 @@ from radeon_issue.validation import (  # noqa: E402
 
 class FakeGitHub:
     def __init__(self) -> None:
+        self.enriched_numbers: list[int] = []
         self.issues = {
             "ROCm/demo": [
                 {
@@ -64,6 +66,7 @@ class FakeGitHub:
         }
 
     def enrich_issue(self, repo: str, issue: dict):
+        self.enriched_numbers.append(int(issue["number"]))
         return {**issue, "comments": [], "timeline": [], "linked_pull_requests": []}
 
 
@@ -117,6 +120,57 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(Path(artifacts["review_report_markdown"]).is_file())
         self.assertEqual("done", state.progress["phases"]["report"]["status"])
         self.assertEqual("cursor", state.data["canvas_request"]["renderer"])
+
+    def test_reviewer_target_scope_skips_mismatch_before_enrichment(self) -> None:
+        github = FakeGitHub()
+        github.issues["ROCm/demo"].append(
+            {
+                "repo": "ROCm/demo",
+                "number": 3,
+                "state": "open",
+                "title": "MI355 regression on ROCm 6.4",
+                "body": "gfx950 kernel fails on ROCm 6.4.",
+                "html_url": "https://github.com/ROCm/demo/issues/3",
+                "created_at": "2026-07-28T00:00:00Z",
+                "updated_at": "2026-07-28T00:00:00Z",
+                "labels": [{"name": "bug"}],
+            }
+        )
+        state = RunState.create(
+            None,
+            mode="reviewer",
+            repos=["ROCm/demo"],
+            parent=self.root,
+        )
+        scope = resolve_review_target_scope(
+            hardware={
+                "architectures": ["gfx1100"],
+                "rocm_version": "7.2.1",
+            }
+        )
+        pipeline = ReviewerPipeline(
+            state,
+            github,
+            repos=["ROCm/demo"],
+            target_scope=scope,
+        )
+
+        pipeline.run()
+
+        collection = read_json(Path(state.data["artifacts"]["review_collection"]))
+        self.assertEqual([1, 2], github.enriched_numbers)
+        self.assertEqual(3, collection["repositories"][0]["discovered"])
+        self.assertEqual(2, collection["repositories"][0]["collected"])
+        self.assertEqual(1, collection["repositories"][0]["scope_skipped"])
+        self.assertEqual(1, len(collection["skipped"]))
+        report = read_json(Path(state.data["artifacts"]["review_report_json"]))
+        self.assertEqual(["gfx1100"], report["target_scope"]["architectures"])
+        self.assertEqual(3, report["completeness"]["issues_discovered"])
+        self.assertEqual(1, report["completeness"]["issues_scope_skipped"])
+        markdown = Path(state.data["artifacts"]["review_report_markdown"]).read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("gfx1100 (RX 7900); ROCm 7.2", markdown)
 
     def test_end_to_end_prepares_child_and_unverified_advisory(self) -> None:
         review = Reviewer(None, clock=lambda: datetime(2026, 7, 29, tzinfo=timezone.utc))
@@ -199,10 +253,20 @@ class ModeTests(unittest.TestCase):
 
     def test_cli_exposes_three_modes_and_legacy_run(self) -> None:
         parser = build_parser()
-        self.assertEqual(
-            "review",
-            parser.parse_args(["review", "--repo", "ROCm/ROCm"]).command,
+        review = parser.parse_args(
+            [
+                "review",
+                "--repo",
+                "ROCm/ROCm",
+                "--target-gpu",
+                "MI355",
+                "--target-rocm",
+                "7.2",
+            ]
         )
+        self.assertEqual("review", review.command)
+        self.assertEqual("MI355", review.target_gpu)
+        self.assertEqual("7.2", review.target_rocm)
         self.assertEqual(
             "solve",
             parser.parse_args(["solve", "/tmp/review"]).command,

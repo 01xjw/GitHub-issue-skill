@@ -15,11 +15,13 @@ deterministic `radeon-issue` engine.
 
 ## Modes
 
-1. **Reviewer** — hardware-independent semantic review across a built-in preset
-   and/or explicit `owner/repo` values. It classifies AMD/ROCm relevance,
-   bug/feature-gap/feature-new, difficulty, value and risk. The engine always
-   writes `review-report.v1.json` plus Markdown. In Cursor, additionally render
-   that JSON as a Canvas report with summary statistics and a filterable table.
+1. **Reviewer** — target-scoped semantic review across a built-in preset and/or
+   explicit `owner/repo` values. It defaults to the detected local GPU and ROCm
+   major.minor, while keeping generic and same-family Issues. The user may
+   replace the GPU target (for example with MI355) or choose all AMD hardware.
+   It classifies AMD/ROCm relevance, bug/feature-gap/feature-new, difficulty,
+   value and risk. The engine always writes `review-report.v1.json` plus
+   Markdown. In Cursor, additionally render that JSON as a Canvas report.
 2. **End-to-End** — consumes a Reviewer report, detects the current AMD GPU and
    annotates each row with local eligibility. The user chooses one or more
    Issues. Eligible bounded work gets one isolated Issue run; hard or locally
@@ -67,8 +69,10 @@ Assume the user has never run this workflow. Do not ask them to choose a
 backend, model family, or phase boundary unless they raise it first.
 
 1. Complete the configuration gate before asking workflow questions.
-2. Reviewer is always non-executing. End-to-End first reports eligibility and
-   waits for explicit Issue selection. Interactive advances one gate at a time.
+2. Reviewer is always non-executing. Offer Local GPU + local ROCm as the target
+   default, plus Another GPU and All AMD/ROCm hardware. End-to-End first reports
+   real-local eligibility and waits for explicit Issue selection. Interactive
+   advances one gate at a time.
 3. Default every solving path to dry-run. Never silently clone/execute/modify.
 4. Explain `--execute` and `--publish` by what they do, not by their names:
    `--execute` runs commands taken from the issue on this machine, and
@@ -79,7 +83,8 @@ backend, model family, or phase boundary unless they raise it first.
 
 ## Hard constraints
 
-1. Reviewer never uses local GPU availability as classification evidence.
+1. Reviewer may use local inventory to scope discovery, but local availability
+   is never semantic classification evidence or proof that an Issue can execute.
 2. End-to-End eligibility is a separate artifact; it never mutates the portable
    semantic review record.
 3. Implement and Validate use different endpoints, models, model families, and
@@ -150,7 +155,8 @@ Follow the exact standalone rendering contract in
 radeon-issue setup
 radeon-issue doctor --mode setup
 radeon-issue doctor --mode reviewer
-radeon-issue review --preset amd-ai --repo owner/repo
+radeon-issue review --preset amd-ai --target-gpu local --target-rocm local
+radeon-issue review --preset amd-ai --target-gpu MI355  # optional other GPU
 radeon-issue solve <review-run> --select owner/repo#123
 radeon-issue interactive owner/repo --issue 123
 radeon-issue step <interactive-run>

@@ -14,7 +14,12 @@ sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 
 from radeon_issue.hardware import LocalHardware  # noqa: E402
 from radeon_issue.github_api import CommandResult  # noqa: E402
-from radeon_issue.pipeline import Pipeline  # noqa: E402
+from radeon_issue.pipeline import (  # noqa: E402
+    Pipeline,
+    PipelineError,
+    _validate_plan_target_files,
+    _validation_gpu_requirements,
+)
 from radeon_issue.state import RunState, read_json  # noqa: E402
 
 
@@ -277,6 +282,117 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual("reproduced", reproduction["execution"]["status"])
         self.assertTrue(reproduction["mandatory_for_plan"])
 
+    def test_user_supplement_rejects_forbidden_reproduction_command(self) -> None:
+        state = RunState.create(
+            "owner/repo",
+            parent=self.root / "unsafe-supplement",
+            config={"execute": True, "backend": "local", "timeout": 60},
+        )
+        state.set_value(
+            "selected_issue",
+            {"number": 10, "title": "Unsafe command", "body": ""},
+        )
+        state.set_value("checkout", str(self.fixture))
+        state.set_value(
+            "interactive_input",
+            {"supplements": {"commands": [["bash", "-c", "id"]]}},
+        )
+        executed: list[list[str]] = []
+
+        def runner(argv, **_kwargs):
+            executed.append(argv)
+            return CommandResult(0, "", "")
+
+        pipeline = Pipeline(
+            state,
+            {},
+            {},
+            command_runner=runner,
+            hardware_detector=lambda: LocalHardware(
+                ("gfx1100",), 1, 24.0, "test"
+            ),
+            execute=True,
+        )
+
+        with self.assertRaisesRegex(Exception, "forbidden executable"):
+            pipeline.phase_reproduce(None)  # type: ignore[arg-type]
+        self.assertEqual([], executed)
+
+    def test_validation_prefers_child_gpu_requirements_with_legacy_fallback(
+        self,
+    ) -> None:
+        issue = {
+            "score": {
+                "gpu_requirements": {
+                    "test_types": ["performance"],
+                    "source": "legacy",
+                }
+            }
+        }
+        child = RunState.create(
+            "owner/repo",
+            parent=self.root / "canonical-requirements",
+        )
+        child.set_value(
+            "gpu_requirements",
+            {"test_types": ["correctness"], "source": "child"},
+        )
+        legacy = RunState.create(
+            "owner/repo",
+            parent=self.root / "legacy-requirements",
+        )
+
+        self.assertEqual(
+            {"test_types": ["correctness"], "source": "child"},
+            _validation_gpu_requirements(child, issue),
+        )
+        self.assertEqual(
+            {"test_types": ["performance"], "source": "legacy"},
+            _validation_gpu_requirements(legacy, issue),
+        )
+
+    def test_locate_includes_documentation_and_notebook_path_hints(self) -> None:
+        (self.fixture / "CONTRIBUTE.md").write_text(
+            "Install ruff 0.15.7.\n", encoding="utf-8"
+        )
+        docs = self.fixture / "docs" / "how-to"
+        docs.mkdir(parents=True)
+        (docs / "run-with-containers.rst").write_text(
+            "Container mode\n==============\n", encoding="utf-8"
+        )
+        notebook = self.fixture / "workshop.ipynb"
+        notebook.write_text(
+            '{"cells": [{"source": ["OpenAIModel()"]}]}',
+            encoding="utf-8",
+        )
+        state = RunState.create(
+            "owner/repo",
+            parent=self.root / "locate-docs",
+        )
+        pipeline = Pipeline(state, {}, {})
+
+        candidates = pipeline._locate_candidates(
+            self.fixture,
+            {
+                "title": "Documentation is stale",
+                "body": (
+                    "Update `CONTRIBUTE.md`, "
+                    "`docs/how-to/run-with-containers.rst`, and "
+                    "`workshop.ipynb`."
+                ),
+            },
+        )
+        paths = {item["path"] for item in candidates}
+
+        self.assertTrue(
+            {
+                "CONTRIBUTE.md",
+                "docs/how-to/run-with-containers.rst",
+                "workshop.ipynb",
+            }
+            <= paths
+        )
+
     def test_publication_uses_new_signed_branch_and_mocked_draft_pr(self) -> None:
         (self.fixture / "bug.py").write_text(
             "def value():\n    return 2\n", encoding="utf-8"
@@ -358,6 +474,45 @@ class PipelineTests(unittest.TestCase):
             check=True,
         ).stdout
         self.assertIn("Signed-off-by: Test User <test@example.com>", message)
+
+
+class PlanTargetValidationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.checkout = Path(self.temp.name)
+        (self.checkout / "src").mkdir()
+        (self.checkout / "src" / "lib.rs").write_text(
+            "pub fn value() {}\n",
+            encoding="utf-8",
+        )
+
+    def test_existing_and_exact_new_target_paths_are_allowed(self) -> None:
+        result = _validate_plan_target_files(
+            self.checkout,
+            ["src/lib.rs", "src/current_user.rs"],
+        )
+
+        self.assertEqual(
+            [
+                {"path": "src/lib.rs", "exists": True, "new_file": False},
+                {
+                    "path": "src/current_user.rs",
+                    "exists": False,
+                    "new_file": True,
+                },
+            ],
+            result,
+        )
+
+    def test_descriptive_or_escaping_target_paths_are_rejected(self) -> None:
+        with self.assertRaisesRegex(PipelineError, "annotation characters"):
+            _validate_plan_target_files(
+                self.checkout,
+                ["src/lib.rs (or src/current_user.rs - new)"],
+            )
+        with self.assertRaisesRegex(PipelineError, "inside the checkout"):
+            _validate_plan_target_files(self.checkout, ["../outside.rs"])
 
 
 if __name__ == "__main__":

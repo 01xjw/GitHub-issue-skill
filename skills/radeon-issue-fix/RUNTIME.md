@@ -12,6 +12,8 @@ Read after intake and before executing a phase.
 | `ISSUE` | mode-dependent | one Issue number for interactive |
 | `REVIEW_RUN` | mode-dependent | reviewer run/report for end-to-end |
 | `DAYS` | `7` | intake |
+| `REVIEW_TARGET_GPU` | `local` | local, all, gfx ID, or product such as MI355 |
+| `REVIEW_TARGET_ROCM` | `local` | local, all, or ROCm major.minor |
 | `RUN_DIR` | timestamped | `radeon_issue_<owner>__<repo>_<timestamp>` |
 | `FROM_PHASE` | empty | optional rewind point |
 | `STOP_AFTER` | empty | optional thin-skill boundary |
@@ -54,7 +56,8 @@ Start each mode:
 
 ```bash
 radeon-issue doctor --mode "{{MODE}}"
-radeon-issue review --preset amd-ai --repo "{{REPO}}" --days "{{DAYS}}"
+radeon-issue review --preset amd-ai --repo "{{REPO}}" --days "{{DAYS}}" \
+  --target-gpu "{{REVIEW_TARGET_GPU}}" --target-rocm "{{REVIEW_TARGET_ROCM}}"
 radeon-issue solve "{{REVIEW_RUN}}"
 radeon-issue interactive "{{REPO}}" --issue "{{ISSUE}}"
 ```
@@ -112,7 +115,8 @@ radeon-issue reject "{{RUN_DIR}}" --to-phase plan
 8. Full command output belongs under `{{LOGS_DIR}}` or a phase-owned log
    directory; never truncate it to a console tail.
 9. Failure writes atomic phase state before returning non-zero.
-10. Reviewer never reads local GPU availability; eligibility is a separate
+10. Reviewer uses target scope only to reduce discovery. Semantic classification
+    remains issue-evidence based, and real-local eligibility stays a separate
     End-to-End artifact.
 11. An advisory plan cannot feed Implement or Publish.
 12. Cursor Canvas is rendered from `review-report.v1.json`; Markdown remains the

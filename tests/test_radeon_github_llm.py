@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -107,30 +107,32 @@ class GitHubAndLLMTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
 
         class Process:
-            stdout = iter(
-                [
-                    json.dumps(
-                        {
-                            "type": "text",
-                            "sessionID": "session-1",
-                            "part": {"text": '{"answer":"ok"}'},
-                        }
-                    )
-                    + "\n",
-                    json.dumps(
-                        {
-                            "type": "step_finish",
-                            "sessionID": "session-1",
-                            "part": {"tokens": {"input": 10, "output": 3}},
-                        }
-                    )
-                    + "\n",
-                ]
-            )
-            stderr = io.StringIO("")
+            returncode = 0
 
-            def wait(self, timeout=None):
-                return 0
+            def __init__(self):
+                self.input = None
+
+            def communicate(self, input=None, timeout=None):
+                self.input = input
+                output = "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "text",
+                                "sessionID": "session-1",
+                                "part": {"text": '{"answer":"ok"}'},
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "step_finish",
+                                "sessionID": "session-1",
+                                "part": {"tokens": {"input": 10, "output": 3}},
+                            }
+                        ),
+                    ]
+                )
+                return output, ""
 
             def kill(self):
                 return None
@@ -141,11 +143,18 @@ class GitHubAndLLMTests(unittest.TestCase):
             family="deepseek",
             trace_dir=Path(temp.name),
         )
+        process = Process()
         with mock.patch("radeon_issue.llm.shutil.which", return_value="/usr/bin/opencode"):
-            with mock.patch("radeon_issue.llm.subprocess.Popen", return_value=Process()):
+            with mock.patch(
+                "radeon_issue.llm.subprocess.Popen", return_value=process
+            ) as popen:
                 self.assertEqual(
                     {"answer": "ok"}, client.call_json(system="review", user="evidence")
                 )
+        command = popen.call_args.args[0]
+        self.assertNotIn("evidence", command)
+        self.assertIn("REQUEST:\nevidence", process.input)
+        self.assertIs(subprocess.PIPE, popen.call_args.kwargs["stdin"])
         trace = next(Path(temp.name).glob("*.json"))
         payload = json.loads(trace.read_text(encoding="utf-8"))
         self.assertEqual("opencode", payload["backend"])

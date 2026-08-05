@@ -11,19 +11,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .gpu_catalog import GFX_RE, PRODUCT_TARGETS
+
 TARGET_GFX = "gfx1100"
 KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
 
-GFX_RE = re.compile(r"\bgfx\d{3,4}\b", re.IGNORECASE)
-PRODUCT_TARGETS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:radeon\s+)?rx\s*7900(?:\s*(?:xtx|xt))?\b|\b7900xtx\b", re.I), "gfx1100"),
-    (re.compile(r"\b(?:radeon\s+)?rx\s*(?:7800|7700)\b", re.I), "gfx1101"),
-    (re.compile(r"\b(?:radeon\s+)?rx\s*9070\b|\br9700\b", re.I), "gfx1201"),
-    (re.compile(r"\b(?:mi300x?|mi308x?|mi325x?)\b", re.I), "gfx942"),
-    (re.compile(r"\b(?:mi350x?|mi355x?|mi35x|mi450|mi455x)\b", re.I), "gfx950"),
-    (re.compile(r"\b(?:mi210|mi250x?|mi100)\b", re.I), "gfx90a"),
-    (re.compile(r"\b(?:780m|strix\s+halo|ryzen\s+ai\s+max)\b", re.I), "gfx1103"),
-)
 NVIDIA_RE = re.compile(
     r"\b(?:nvidia[- ]only|requires?\s+(?:an?\s+)?nvidia|"
     r"rtx\s*\d{3,4}|gtx\s*\d{3,4}|h100|h200|a100|a6000|v100|"

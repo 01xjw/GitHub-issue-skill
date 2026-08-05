@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT / "shared" / "scripts"))
 
 from radeon_issue.cli import (  # noqa: E402
     confirm_execution,
+    configure_github,
+    configure_opencode,
     execution_warnings,
     role_diagnostics,
     secret_diagnostic,
@@ -203,6 +205,164 @@ class SetupFlowTests(unittest.TestCase):
             [call.args[0].role for call in configure_opencode.call_args_list],
         )
         doctor.assert_called_once_with("setup")
+
+
+class GitHubConfigurationTests(unittest.TestCase):
+    @mock.patch("radeon_issue.cli.GitHubCLI")
+    @mock.patch("radeon_issue.cli.subprocess.run")
+    @mock.patch("radeon_issue.cli.shutil.which")
+    def test_web_login_uses_the_users_host_browser(
+        self,
+        which: mock.Mock,
+        run: mock.Mock,
+        github_cli: mock.Mock,
+    ) -> None:
+        which.side_effect = {
+            "gh": "/usr/bin/gh",
+            "echo": "/usr/bin/echo",
+        }.get
+        run.return_value = SimpleNamespace(returncode=0)
+        github_cli.return_value.auth_user.return_value = "octocat"
+
+        with mock.patch("builtins.print") as output:
+            result = configure_github(SimpleNamespace(token_stdin=False))
+
+        self.assertEqual(0, result)
+        command = run.call_args.args[0]
+        self.assertIn("--web", command)
+        self.assertEqual("/usr/bin/echo", run.call_args.kwargs["env"]["GH_BROWSER"])
+        rendered = "\n".join(str(call.args[0]) for call in output.call_args_list)
+        self.assertIn("https://github.com/login/device", rendered)
+        self.assertIn("your own host", rendered)
+
+    @mock.patch("radeon_issue.cli._ask_yes", return_value=True)
+    @mock.patch("radeon_issue.cli.sys.stdin.isatty", return_value=True)
+    @mock.patch("radeon_issue.cli.GitHubCLI")
+    @mock.patch("radeon_issue.cli.subprocess.run")
+    @mock.patch("radeon_issue.cli.shutil.which")
+    def test_web_login_can_request_a_new_device_code_after_network_failure(
+        self,
+        which: mock.Mock,
+        run: mock.Mock,
+        github_cli: mock.Mock,
+        _isatty: mock.Mock,
+        ask_yes: mock.Mock,
+    ) -> None:
+        which.side_effect = {
+            "gh": "/usr/bin/gh",
+            "echo": "/usr/bin/echo",
+        }.get
+        run.side_effect = [
+            SimpleNamespace(returncode=1),
+            SimpleNamespace(returncode=0),
+        ]
+        github_cli.return_value.auth_user.return_value = "octocat"
+
+        result = configure_github(SimpleNamespace(token_stdin=False))
+
+        self.assertEqual(0, result)
+        self.assertEqual(2, run.call_count)
+        ask_yes.assert_called_once()
+
+
+class OpenCodeConfigurationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.previous = os.environ.get("RADEON_ISSUE_CONFIG_HOME")
+        os.environ["RADEON_ISSUE_CONFIG_HOME"] = self.temp.name
+
+    def tearDown(self) -> None:
+        if self.previous is None:
+            os.environ.pop("RADEON_ISSUE_CONFIG_HOME", None)
+        else:
+            os.environ["RADEON_ISSUE_CONFIG_HOME"] = self.previous
+
+    @mock.patch("radeon_issue.cli.subprocess.run")
+    @mock.patch("radeon_issue.cli.shutil.which", return_value="/usr/bin/opencode")
+    def test_unlisted_model_is_registered_and_refreshed(
+        self,
+        _which: mock.Mock,
+        run: mock.Mock,
+    ) -> None:
+        run.side_effect = [
+            SimpleNamespace(returncode=0),
+            SimpleNamespace(returncode=0, stdout=""),
+            SimpleNamespace(
+                returncode=0,
+                stdout="deepseek/deepseek-chat\n",
+            ),
+            SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    "deepseek/deepseek-chat\n"
+                    "deepseek/deepseek-v4-pro\n"
+                ),
+            ),
+        ]
+
+        result = configure_opencode(
+            SimpleNamespace(
+                role="implement",
+                model="deepseek/deepseek-v4-pro",
+                family="deepseek-v4",
+                skip_login=False,
+            )
+        )
+
+        self.assertEqual(0, result)
+        self.assertEqual(
+            "deepseek/deepseek-v4-pro",
+            load_config()["implement_model"],
+        )
+        self.assertEqual(4, run.call_count)
+
+    @mock.patch("radeon_issue.cli.sys.stdin.isatty", return_value=True)
+    @mock.patch("radeon_issue.cli.subprocess.run")
+    @mock.patch("radeon_issue.cli.shutil.which", return_value="/usr/bin/opencode")
+    def test_models_are_filtered_by_authenticated_provider_and_selected_by_number(
+        self,
+        _which: mock.Mock,
+        run: mock.Mock,
+        _isatty: mock.Mock,
+    ) -> None:
+        auth = opencode_data_home("implement") / "opencode" / "auth.json"
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(
+            '{"deepseek":{"type":"api","key":"secret"}}\n',
+            encoding="utf-8",
+        )
+        catalog = (
+            "opencode/big-pickle\n"
+            "deepseek/deepseek-chat\n"
+            "deepseek/deepseek-reasoner\n"
+        )
+        run.side_effect = [
+            SimpleNamespace(returncode=0, stdout=""),
+            SimpleNamespace(returncode=0, stdout=catalog),
+            SimpleNamespace(returncode=0, stdout=catalog),
+        ]
+
+        with (
+            mock.patch("builtins.input", side_effect=["2", ""]),
+            mock.patch("builtins.print") as output,
+        ):
+            result = configure_opencode(
+                SimpleNamespace(
+                    role="implement",
+                    model=None,
+                    family=None,
+                    skip_login=True,
+                )
+            )
+
+        self.assertEqual(0, result)
+        config = load_config()
+        self.assertEqual("deepseek/deepseek-reasoner", config["implement_model"])
+        self.assertEqual("deepseek", config["implement_family"])
+        rendered = "\n".join(str(call.args[0]) for call in output.call_args_list)
+        self.assertIn("deepseek/deepseek-chat", rendered)
+        self.assertNotIn("opencode/big-pickle", rendered)
 
 
 class ExecutionConfirmationTests(unittest.TestCase):

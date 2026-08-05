@@ -36,6 +36,10 @@ def validate_contract(payload: Mapping[str, Any]) -> None:
     elif schema == "review-collection.v1":
         _records(payload, "issues")
         _records(payload, "repositories")
+        if payload.get("target_scope") is not None:
+            _mapping(payload.get("target_scope"), "target_scope")
+        if "skipped" in payload:
+            _records(payload, "skipped")
         if not isinstance(payload.get("errors"), list):
             raise ValueError("collection errors must be a list")
     else:

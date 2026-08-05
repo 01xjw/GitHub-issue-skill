@@ -14,6 +14,12 @@ from typing import Any, Callable, Sequence
 from .github_api import CommandResult, Runner, run_command
 
 
+SAFE_REPRO_BINARIES = frozenset(
+    {"python", "python3", "pytest", "cmake", "ninja", "make", "cargo", "ctest"}
+)
+SHELL_OPERATOR_RE = re.compile(r"(?:&&|\|\||[|;<>&`])")
+
+
 class PatchError(RuntimeError):
     """A proposed edit or test command was unsafe or invalid."""
 
@@ -134,6 +140,21 @@ def normalize_test_commands(value: Any) -> list[list[str]]:
         if any("\x00" in item or "\n" in item for item in argv):
             raise PatchError("test command contains an invalid character")
         commands.append(argv)
+    return commands
+
+
+def normalize_reproduction_commands(value: Any) -> list[list[str]]:
+    """Normalize reproduction argv and enforce the shared execution allowlist."""
+    commands = normalize_test_commands(value)
+    for command in commands:
+        if Path(command[0]).name not in SAFE_REPRO_BINARIES:
+            raise PatchError(
+                "reproduction command uses a forbidden executable"
+            )
+        if any(SHELL_OPERATOR_RE.search(part) for part in command):
+            raise PatchError(
+                "reproduction command contains a shell operator"
+            )
     return commands
 
 

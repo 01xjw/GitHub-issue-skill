@@ -40,8 +40,9 @@ private bootstrap file is ignored by Git and is never copied into a Skill.
 ## Modes
 
 ```bash
-# Reviewer: hardware-independent multi-repository semantic review
-radeon-issue review --preset amd-ai --repo owner/repo
+# Reviewer: local GPU/ROCm scope by default; use --target-gpu MI355 or all
+radeon-issue review --preset amd-ai --repo owner/repo \
+  --target-gpu local --target-rocm local
 
 # End-to-End: select locally eligible issues from a Reviewer run
 radeon-issue solve <review-run> --select owner/repo#123

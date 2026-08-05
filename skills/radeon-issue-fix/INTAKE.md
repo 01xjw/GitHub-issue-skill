@@ -11,21 +11,25 @@ inline and ask everything in one message.
 
 1. **Mode** — Reviewer, End-to-End, or Interactive.
 2. **Reviewer repositories** — built-in preset (`amd-ai`, `inference`, `rocm`)
-   and/or one or more explicit `owner/repo`; default window `7` days. Reviewer
-   never asks for GPU, execution, or publication.
-3. **End-to-End input** — an existing Reviewer run/report. After local
+   and/or one or more explicit `owner/repo`; default window `7` days.
+3. **Reviewer target scope** — default to detected Local GPU + local ROCm.
+   Offer Another GPU (common choices plus free text such as MI355) and All
+   AMD/ROCm hardware. A selected GPU replaces the local GPU scope for that run.
+   Reviewer never asks for execution or publication.
+4. **End-to-End input** — an existing Reviewer run/report. After local
    eligibility is displayed, ask the user to select one or more record IDs.
    Execution remains off until the user explicitly approves it.
-4. **Interactive issue** — one required `owner/repo#number` or Issue URL.
+5. **Interactive issue** — one required `owner/repo#number` or Issue URL.
    Default to one phase at a time and report-only publication.
-5. **Execution** — for solving modes only: default dry-run; the current product
+6. **Execution** — for solving modes only: default dry-run; the current product
    executes locally after explicit approval.
-6. **Publication** — default report only. A Draft PR is opt-in and still needs
+7. **Publication** — default report only. A Draft PR is opt-in and still needs
    deterministic validation to confirm the fix.
-7. **Run storage** — default timestamped directory.
+8. **Run storage** — default timestamped directory.
 
-A first-time Reviewer user only needs to choose a preset. A first-time
-Interactive user only needs to provide an Issue URL.
+A first-time Reviewer user only needs to choose a preset and may accept the
+detected local target default. A first-time Interactive user only needs to
+provide an Issue URL.
 
 Status 1/2: `Checking the selected mode, evidence source, and output boundary.`
 
@@ -58,7 +62,8 @@ Plan summary:
   Mode:             reviewer | end-to-end | interactive
   Repository input: <preset and/or owner/repo> | <review-run> | <issue URL>
   Created window:   <days> days
-  Local hardware:   not used | detected eligibility | required target
+  Reviewer target:  local GPU + ROCm | another GPU | all AMD/ROCm
+  Local hardware:   discovery scope | detected eligibility | required target
   Selection:        all review rows | explicit record IDs | specified Issue
   Execution:        none | dry-run | local
   Publication:      report only | Draft PR after evidence pass

@@ -14,6 +14,12 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
+from .gpu_catalog import (
+    ARCHITECTURE_FAMILY,
+    GFX_RE,
+    extract_gfx_targets as extract_catalog_gfx_targets,
+)
+
 
 class LocalHardwareLike(Protocol):
     """Structural type accepted by :func:`classify_gpu_requirements`."""
@@ -122,41 +128,6 @@ LARGE_MODEL_RE = re.compile(
 )
 
 
-GFX_RE = re.compile(r"\bgfx[0-9a-f]{3,4}\b", re.IGNORECASE)
-PRODUCT_TARGETS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"\b(?:radeon\s+)?rx\s*7900(?:\s*(?:xtx|xt))?\b|\b7900xtx\b", re.I),
-        "gfx1100",
-    ),
-    (re.compile(r"\b(?:radeon\s+)?rx\s*(?:7800|7700)\b", re.I), "gfx1101"),
-    (re.compile(r"\b(?:radeon\s+)?rx\s*9070\b|\br9700\b", re.I), "gfx1201"),
-    (re.compile(r"\b(?:mi300x?|mi308x?|mi325x?)\b", re.I), "gfx942"),
-    (
-        re.compile(r"\b(?:mi350x?|mi355x?|mi35x|mi450|mi455x)\b", re.I),
-        "gfx950",
-    ),
-    (re.compile(r"\b(?:mi210|mi250x?)\b", re.I), "gfx90a"),
-    (re.compile(r"\bmi100\b", re.I), "gfx908"),
-    (re.compile(r"\b780m\b", re.I), "gfx1103"),
-    (re.compile(r"\b(?:strix\s+halo|ryzen\s+ai\s+max)\b", re.I), "gfx1151"),
-)
-
-ARCHITECTURE_FAMILY = {
-    "gfx908": "cdna",
-    "gfx90a": "cdna",
-    "gfx942": "cdna",
-    "gfx950": "cdna",
-    "gfx1010": "rdna",
-    "gfx1030": "rdna",
-    "gfx1100": "rdna",
-    "gfx1101": "rdna",
-    "gfx1103": "rdna",
-    "gfx1151": "rdna",
-    "gfx1200": "rdna",
-    "gfx1201": "rdna",
-}
-
-
 def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
@@ -218,11 +189,7 @@ def extract_gfx_targets(issue_or_text: Mapping[str, Any] | str) -> list[str]:
         if isinstance(issue_or_text, Mapping)
         else _text(issue_or_text)
     )
-    targets = [match.group(0).casefold() for match in GFX_RE.finditer(rendered)]
-    for pattern, target in PRODUCT_TARGETS:
-        if pattern.search(rendered):
-            targets.append(target)
-    return list(dict.fromkeys(targets))
+    return extract_catalog_gfx_targets(rendered)
 
 
 def _normalize_architectures(values: Any) -> list[str]:
